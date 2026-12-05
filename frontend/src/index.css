@@ -153,6 +153,43 @@ button {
     cursor: not-allowed;
     opacity: 0.45;
   }
+
+  .marquee-track {
+    container-type: inline-size;
+    overflow: hidden;
+  }
+
+  .marquee-text {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .marquee-track--sliding:hover .marquee-text,
+  .marquee-track--sliding:focus-visible .marquee-text {
+    display: inline-block;
+    min-width: 100%;
+    overflow: visible;
+    text-overflow: clip;
+    animation: filename-slide 4s linear infinite alternate;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .marquee-track--sliding:hover .marquee-text,
+    .marquee-track--sliding:focus-visible .marquee-text {
+      animation: none;
+    }
+  }
+}
+
+@keyframes filename-slide {
+  0%, 15% {
+    transform: translateX(0);
+  }
+  85%, 100% {
+    transform: translateX(min(0px, calc(100cqw - 100%)));
+  }
 }
 
 :root {

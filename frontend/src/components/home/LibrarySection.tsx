@@ -62,6 +62,7 @@ function formatKey(track: AudioLibraryItem): string {
 
 const HEADER_CELL = "px-4 py-3 text-left font-mono text-[11px] font-normal uppercase tracking-wider text-subtle";
 const BODY_CELL = "px-4 py-4 align-middle";
+const MAX_FILENAME_CHARS = 26;
 
 export function LibrarySection({
   items,
@@ -151,6 +152,7 @@ export function LibrarySection({
                 <tbody>
                   {visibleItems.map((track) => {
                     const name = track.original_filename;
+                    const isLongName = name.length > MAX_FILENAME_CHARS;
                     return (
                       <tr key={track.id} className="group border-b border-line transition-colors last:border-b-0 hover:bg-white/[0.02]">
                         <td className={`${BODY_CELL} px-4 sm:px-6`}>
@@ -162,12 +164,32 @@ export function LibrarySection({
                             >
                               <Play className="h-3.5 w-3.5 fill-current" />
                             </Link>
-                            <div className="min-w-0">
+                            <div
+                              className={
+                                isLongName
+                                  ? "min-w-0 w-[22ch] sm:w-[28ch] max-w-full"
+                                  : "min-w-0 max-w-[22ch] sm:max-w-[28ch]"
+                              }
+                            >
                               <Link
                                 to={`/audio/${track.id}`}
-                                className="block truncate text-sm font-medium text-ink transition-colors hover:text-accent focus-visible:text-accent focus-visible:outline-none"
+                                title={isLongName ? name : undefined}
+                                className={
+                                  isLongName
+                                    ? "marquee-track marquee-track--sliding block w-full text-sm font-medium text-ink transition-colors hover:text-accent focus-visible:text-accent focus-visible:outline-none"
+                                    : "block truncate text-sm font-medium text-ink transition-colors hover:text-accent focus-visible:text-accent focus-visible:outline-none"
+                                }
                               >
-                                {name}
+                                {isLongName ? (
+                                  <span
+                                    className="marquee-text"
+                                    style={{ animationDuration: `${Math.max(3.5, name.length * 0.14)}s` }}
+                                  >
+                                    {name}
+                                  </span>
+                                ) : (
+                                  name
+                                )}
                               </Link>
                               <p className="mt-1 font-mono text-[11px] text-subtle">
                                 {track.file_format.toUpperCase()}
