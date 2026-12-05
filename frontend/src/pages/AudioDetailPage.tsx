@@ -576,6 +576,7 @@ export default function AudioDetailPage() {
 
                 <AnalysisRail
                   audio={visibleAudio}
+                  currentTime={originalPlayer.currentTime}
                   isAnalyzing={isAnalyzing}
                   analysisError={analysisError}
                   onAnalyse={() => void handleAnalyse()}

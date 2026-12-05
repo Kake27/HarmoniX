@@ -1,23 +1,30 @@
+import { useMemo } from "react";
 import { LoaderCircle } from "lucide-react";
 
+import { getChordError, getChordSegments } from "../../lib/chords";
 import { formatDateTime } from "../../lib/format";
 import { formatKeyFull, formatKeyShort } from "../../lib/music";
 import type { AudioDetailResponse } from "../../services/api";
+import { CurrentChord } from "./CurrentChord";
 import { ALERT_ACTION, EYEBROW, PRIMARY_BUTTON } from "./styles";
 
 interface AnalysisRailProps {
   audio: AudioDetailResponse;
+  /** Playback position of the original track, used to resolve the current chord. */
+  currentTime: number;
   isAnalyzing: boolean;
   analysisError: string;
   onAnalyse: () => void;
 }
 
-export function AnalysisRail({ audio, isAnalyzing, analysisError, onAnalyse }: AnalysisRailProps) {
+export function AnalysisRail({ audio, currentTime, isAnalyzing, analysisError, onAnalyse }: AnalysisRailProps) {
   const { analysis, analysis_status: status } = audio;
   const bpm = analysis?.bpm ?? null;
   const musicalKey = analysis?.musical_key ?? null;
   const mode = analysis?.mode ?? null;
   const canAnalyse = (status === "PENDING" || status === "FAILED") && !analysisError;
+  const chordSegments = useMemo(() => getChordSegments(analysis?.results), [analysis?.results]);
+  const chordError = getChordError(analysis?.results);
 
   return (
     <aside
@@ -52,6 +59,14 @@ export function AnalysisRail({ audio, isAnalyzing, analysisError, onAnalyse }: A
           </dd>
         </div>
       </dl>
+
+      {analysis && (
+        <CurrentChord
+          segments={chordSegments}
+          currentTime={currentTime}
+          unavailableMessage={chordError ?? "No chord data for this track."}
+        />
+      )}
 
       {(status === "PENDING" || status === "PROCESSING" || status === "FAILED" || isAnalyzing || analysisError) && (
         <div className="flex flex-col items-start gap-3 text-xs">
@@ -102,24 +117,6 @@ export function AnalysisRail({ audio, isAnalyzing, analysisError, onAnalyse }: A
           {analysis.status === "PARTIAL" && (
             <p role="status" className="m-0 text-warn">Some analyzers did not complete successfully.</p>
           )}
-          {analysis.results && (
-            <details className="group">
-              <summary className="cursor-pointer select-none text-[11px] text-muted transition-colors hover:text-ink">
-                Analyzer results
-              </summary>
-              <ul className="m-0 mt-2 flex max-h-40 list-none flex-col gap-1.5 overflow-y-auto p-0 font-mono">
-                {Object.entries(analysis.results).map(([name, result]) => (
-                  <li key={name} className="break-all">
-                    <strong className="font-normal text-muted">{name.replaceAll("_", " ")}:</strong>{" "}
-                    {result.status === "success"
-                      ? JSON.stringify(result.data)
-                      : <span className="text-danger">Failed{result.error ? ` — ${result.error}` : ""}</span>}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
-          <p className="m-0 font-mono">Analysis version: {analysis.analysis_version}</p>
           <p className="m-0 font-mono">Analysed: {formatDateTime(analysis.created_at)}</p>
         </div>
       )}

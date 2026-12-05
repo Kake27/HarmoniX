@@ -118,6 +118,18 @@ export interface MusicalKeyData {
   note?: string;
 }
 
+/** One detected chord span. `chord` uses Harte-style labels, e.g. "F#:min", "A:maj/3", "N" (no chord). */
+export interface ChordSegment {
+  chord: string;
+  start_time: number;
+  end_time: number;
+}
+
+/** Shape of `analysis.results.chords.data` produced by the chord recognition service. */
+export interface ChordData {
+  chords: ChordSegment[];
+}
+
 export class ApiError extends Error {
   public readonly status: number;
 

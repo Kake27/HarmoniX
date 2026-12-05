@@ -1,9 +1,9 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import AudioDetailPage from "./AudioDetailPage";
-import { api, ApiError } from "../services/api";
+import { api, ApiError, type AnalyserResult, type PersistedAnalysis } from "../services/api";
 import { useAuth } from "../contexts/AuthContext";
 
 vi.mock("../contexts/AuthContext", () => ({
@@ -66,6 +66,19 @@ function audioResponse(
       results: null,
     },
     ...overrides,
+  };
+}
+
+function analysisWithResults(results: Record<string, AnalyserResult>): PersistedAnalysis {
+  return {
+    status: "COMPLETED",
+    analysis_version: "v1",
+    created_at: "2025-01-01T00:00:00Z",
+    bpm: 120,
+    musical_key: "C",
+    mode: "major",
+    error_message: null,
+    results,
   };
 }
 
@@ -379,6 +392,55 @@ describe("AudioDetailPage playback rate", () => {
 
     expect(await screen.findByText("Login destination")).toBeInTheDocument();
     expect(signOut).toHaveBeenCalledOnce();
+  });
+
+  it("shows the chord playing at the current timestamp and updates as playback moves", async () => {
+    mockedApi.getAudio.mockResolvedValue(
+      audioResponse({
+        analysis: analysisWithResults({
+          chords: {
+            status: "success",
+            error: null,
+            data: {
+              chords: [
+                { chord: "N", start_time: 0, end_time: 0.5 },
+                { chord: "F#:min", start_time: 0.5, end_time: 4 },
+                { chord: "A:maj/3", start_time: 4, end_time: 8 },
+              ],
+            },
+          },
+        }),
+      }),
+    );
+    renderAudioDetail();
+
+    const originalAudio = (await screen.findByLabelText("Play track.wav")) as HTMLMediaElement;
+    const chordPanel = screen.getByRole("group", { name: "Current chord" });
+    expect(within(chordPanel).getByText("N.C.")).toBeInTheDocument();
+
+    originalAudio.currentTime = 1.2;
+    fireEvent.timeUpdate(originalAudio);
+    expect(within(chordPanel).getByText("F♯m")).toBeInTheDocument();
+    expect(within(chordPanel).getByText("F♯ minor")).toBeInTheDocument();
+
+    originalAudio.currentTime = 5;
+    fireEvent.timeUpdate(originalAudio);
+    expect(within(chordPanel).getByText("A/C♯")).toBeInTheDocument();
+    expect(within(chordPanel).getByText("A major over C♯")).toBeInTheDocument();
+  });
+
+  it("explains when chord detection failed for the track", async () => {
+    mockedApi.getAudio.mockResolvedValue(
+      audioResponse({
+        analysis: analysisWithResults({
+          chords: { status: "failed", data: null, error: "Chord detection service timed out." },
+        }),
+      }),
+    );
+    renderAudioDetail();
+
+    const chordPanel = await screen.findByRole("group", { name: "Current chord" });
+    expect(within(chordPanel).getByText("Chord detection service timed out.")).toBeInTheDocument();
   });
 
   it("refreshes persisted analysis and exposes a retry after analysis fails", async () => {

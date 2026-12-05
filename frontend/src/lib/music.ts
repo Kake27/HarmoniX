@@ -38,6 +38,15 @@ export function getExpectedKey(
   return `${PITCH_CLASSES[shiftedIndex]}${mode ? ` ${mode}` : ""}`;
 }
 
+/** Moves a note name by a number of semitones: ("A", 4) → "C#". Returns null for unknown notes. */
+export function transposeNote(note: string, semitones: number): string | null {
+  if (!(note in KEY_TO_PITCH_CLASS)) return null;
+  const index =
+    (((KEY_TO_PITCH_CLASS[note] + semitones) % PITCH_CLASSES.length) + PITCH_CLASSES.length) %
+    PITCH_CLASSES.length;
+  return PITCH_CLASSES[index];
+}
+
 /** Replaces ASCII accidentals with musical symbols: "F# minor" → "F♯ minor". */
 export function withMusicalSymbols(value: string): string {
   return value.replace(/([A-G])#/g, "$1♯").replace(/([A-G])b\b/g, "$1♭");
