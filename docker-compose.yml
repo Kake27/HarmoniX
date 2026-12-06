@@ -15,6 +15,7 @@ services:
       R2_BUCKET_NAME: ${R2_BUCKET_NAME:?Set R2_BUCKET_NAME in the root .env file}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       DETECT_CHORDS_URL: ${DETECT_CHORDS_URL:-http://chord_service:8001}
+      SEPARATE_STEMS_URL: ${SEPARATE_STEMS_URL:-http://stream_separation_service:8002}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -48,10 +49,13 @@ services:
       R2_BUCKET_NAME: ${R2_BUCKET_NAME:?Set R2_BUCKET_NAME in the root .env file}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       DETECT_CHORDS_URL: ${DETECT_CHORDS_URL:-http://chord_service:8001}
+      SEPARATE_STEMS_URL: ${SEPARATE_STEMS_URL:-http://stream_separation_service:8002}
     depends_on:
       redis:
         condition: service_healthy
       chord_service:
+        condition: service_healthy
+      stream_separation_service:
         condition: service_healthy
     restart: unless-stopped
 
@@ -118,6 +122,27 @@ services:
       retries: 3
       start_period: 30s
 
+  stream_separation_service:
+    build:
+      context: ./inference/spleeter
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8002:8002"
+    volumes:
+      - spleeter_models:/app/pretrained_models
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/spleeter_health', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
 volumes:
   redis_data:
+  spleeter_models:
 
