@@ -2,7 +2,7 @@
 __pycache__/
 .venv
 CLAUDE.md
-
+pretrained_models
 # Logs
 logs
 *.log

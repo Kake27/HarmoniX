@@ -5,8 +5,9 @@ commands, and known gaps, see [Harmonix_AI_Agent_Handoff.md](./Harmonix_AI_Agent
 
 ## Run with Docker Compose
 
-Docker Compose builds and runs the React frontend and FastAPI backend. Audio
-objects are stored in Cloudflare R2; Supabase and R2 remain external services.
+Docker Compose builds and runs the React frontend, FastAPI backend, Celery
+worker, Redis, chord service, and Spleeter service. Audio objects are stored in
+Cloudflare R2; Supabase and R2 remain external services.
 
 1. Copy `.env.example` to `.env`.
 2. Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `DATABASE_URL` to values
@@ -20,6 +21,10 @@ objects are stored in Cloudflare R2; Supabase and R2 remain external services.
    ```sh
    docker compose up --build
    ```
+
+The Spleeter service downloads its 4-stem model on first startup into the
+persistent `spleeter_models` volume. Later starts reuse the cached weights.
+`docker compose down` preserves the volume; `docker compose down -v` removes it.
 
 Open <http://localhost:5173>. The API is also available at
 <http://localhost:8000> and its health endpoint is

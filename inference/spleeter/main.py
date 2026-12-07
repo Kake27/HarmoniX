@@ -1,26 +1,62 @@
+from contextlib import asynccontextmanager
 import logging
 import shutil
 import tempfile
 import threading
 import zipfile
 from pathlib import Path
+from typing import AsyncIterator
 
 import requests
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
+from spleeter.model.provider import ModelProvider
 from spleeter.separator import Separator
+from spleeter.utils.configuration import load_configuration
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Harmonix Stem Separation API")
-
+MODEL_DESCRIPTOR = "spleeter:4stems"
 STEM_NAMES = ("vocals", "drums", "bass", "other")
 MAX_SEPARATION_DURATION_SECONDS = 1800.0
 
 _separator: Separator | None = None
 _separator_lock = threading.Lock()
+
+
+def _ensure_model_weights() -> Path:
+    model_name = load_configuration(MODEL_DESCRIPTOR)["model_dir"]
+    model_directory = Path(ModelProvider.DEFAULT_MODEL_PATH) / model_name
+    probe_path = model_directory / ModelProvider.MODEL_PROBE_PATH
+
+    if model_directory.exists() and not probe_path.is_file():
+        logger.warning(
+            "Removing incomplete Spleeter model cache at %s",
+            model_directory,
+        )
+        shutil.rmtree(model_directory)
+
+    was_cached = probe_path.is_file()
+    model_path = Path(ModelProvider.default().get(model_name))
+    if not (model_path / ModelProvider.MODEL_PROBE_PATH).is_file():
+        raise RuntimeError(f"Spleeter model cache is incomplete: {model_path}")
+
+    if was_cached:
+        logger.info("Using cached Spleeter model at %s", model_path)
+    else:
+        logger.info("Spleeter model is ready at %s", model_path)
+    return model_path
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    await run_in_threadpool(_ensure_model_weights)
+    yield
+
+
+app = FastAPI(title="Harmonix Stem Separation API", lifespan=lifespan)
 
 
 def _get_separator() -> Separator:
