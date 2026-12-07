@@ -34,6 +34,7 @@ from app.schemas.audio_library import (
     AudioDetailResponse,
     AudioLibraryItem,
     AudioLibraryResponse,
+    AudioStemItem,
     AudioTransposeRequest,
     PersistedAnalysis,
 )
@@ -227,12 +228,18 @@ def list_audio(
 
     total = (
         db.query(func.count(AudioFileData.id))
-        .filter(AudioFileData.user_id == current_user.id)
+        .filter(
+            AudioFileData.user_id == current_user.id,
+            AudioFileData.parent_audio_id.is_(None),
+        )
         .scalar()
     )
     audio_files = (
         db.query(AudioFileData)
-        .filter(AudioFileData.user_id == current_user.id)
+        .filter(
+            AudioFileData.user_id == current_user.id,
+            AudioFileData.parent_audio_id.is_(None),
+        )
         .order_by(AudioFileData.created_at.desc(), AudioFileData.id.desc())
         .offset(offset)
         .limit(limit)
@@ -541,11 +548,39 @@ def get_audio(
             results=analysis.results,
         )
 
+    stem_order = {"vocals": 0, "drums": 1, "bass": 2, "other": 3}
+    stem_rows = (
+        db.query(AudioFileData)
+        .filter(
+            AudioFileData.parent_audio_id == audio.id,
+            AudioFileData.user_id == current_user.id,
+        )
+        .order_by(AudioFileData.original_filename.asc(), AudioFileData.id.asc())
+        .all()
+    )
+    stems = sorted(
+        (
+            AudioStemItem(
+                id=stem.id,
+                name=Path(stem.original_filename).stem.lower(),
+                original_filename=stem.original_filename,
+                file_format=stem.file_format,
+                file_size_bytes=stem.file_size_bytes,
+                duration=stem.duration,
+                sample_rate=stem.sample_rate,
+                channels=stem.channels,
+            )
+            for stem in stem_rows
+        ),
+        key=lambda stem: (stem_order.get(stem.name, 99), stem.name),
+    )
+
     return AudioDetailResponse(
         **item.model_dump(),
         user_id=audio.user_id,
         parent_audio_id=audio.parent_audio_id,
         analysis=persisted_analysis,
+        stems=stems,
     )
 
 

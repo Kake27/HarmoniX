@@ -1,21 +1,27 @@
 from concurrent.futures import ThreadPoolExecutor
 import logging
+import mimetypes
 from pathlib import Path
 import tempfile
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
+import zipfile
 
 import httpx
 
+from app.core.audio_metadata import extract_audio_metadata
 from app.core.celery_app import celery_app
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.storage import StorageError, object_storage
-from app.models.audio_data import AudioFileData
 from app.models.audio_analysis import AudioAnalysis
+from app.models.audio_data import AudioFileData
 from app.processing.analysis.runner import run_analysis
 
 logger = logging.getLogger(__name__)
+
+STEM_ORDER = {"vocals": 0, "drums": 1, "bass": 2, "other": 3}
+ALLOWED_STEM_EXTENSIONS = {".flac", ".wav", ".mp3", ".ogg", ".m4a", ".aac"}
 
 
 def _analysis_value(results: dict, analyzer_name: str, field: str):
@@ -26,11 +32,18 @@ def _analysis_value(results: dict, analyzer_name: str, field: str):
     return data.get(field) if isinstance(data, dict) else None
 
 
+def _cleanup_storage_objects(storage_urls: list[str]) -> None:
+    for storage_url in storage_urls:
+        try:
+            object_storage.delete_object(storage_url)
+        except (StorageError, ValueError):
+            logger.warning("Could not remove temporary stem object %s", storage_url)
+
+
 def _fetch_chords_from_service(temp_path: Path) -> dict[str, Any]:
     chord_url = f"{settings.detect_chords_url.rstrip('/')}/predict_chords"
     try:
-        with open(temp_path, "rb") as f:
-            audio_bytes = f.read()
+        audio_bytes = temp_path.read_bytes()
 
         with httpx.Client(timeout=180.0) as client:
             response = client.post(
@@ -46,17 +59,17 @@ def _fetch_chords_from_service(temp_path: Path) -> dict[str, Any]:
                 "data": payload.get("data"),
                 "error": None,
             }
-        else:
-            logger.warning(
-                "Chord service returned non-200 status %d: %s",
-                response.status_code,
-                response.text,
-            )
-            return {
-                "status": "failed",
-                "data": None,
-                "error": f"Chord service error (HTTP {response.status_code}).",
-            }
+
+        logger.warning(
+            "Chord service returned non-200 status %d: %s",
+            response.status_code,
+            response.text,
+        )
+        return {
+            "status": "failed",
+            "data": None,
+            "error": f"Chord service error (HTTP {response.status_code}).",
+        }
     except httpx.TimeoutException:
         logger.warning("Chord service timed out for %s", temp_path.name)
         return {
@@ -73,10 +86,182 @@ def _fetch_chords_from_service(temp_path: Path) -> dict[str, Any]:
         }
 
 
+def _separate_streams_via_service(
+    temp_path: Path,
+    user_id: UUID,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    separation_url = f"{settings.separate_stems_url.rstrip('/')}/separate"
+    try:
+        audio_bytes = temp_path.read_bytes()
+
+        with httpx.Client(timeout=300.0) as client:
+            response = client.post(
+                separation_url,
+                content=audio_bytes,
+                headers={"Content-Type": "application/octet-stream"},
+            )
+    except httpx.TimeoutException:
+        logger.warning("Stream separation service timed out for %s", temp_path.name)
+        return (
+            {
+                "status": "failed",
+                "data": None,
+                "error": "Stream separation service timed out.",
+            },
+            [],
+        )
+    except Exception as exc:
+        logger.warning("Stream separation service request failed: %s", exc)
+        return (
+            {
+                "status": "failed",
+                "data": None,
+                "error": "Stream separation service was unavailable.",
+            },
+            [],
+        )
+
+    if response.status_code != 200:
+        logger.warning(
+            "Stream separation service returned non-200 status %d: %s",
+            response.status_code,
+            response.text,
+        )
+        return (
+            {
+                "status": "failed",
+                "data": None,
+                "error": f"Stream separation service error (HTTP {response.status_code}).",
+            },
+            [],
+        )
+
+    uploaded_stems: list[dict[str, Any]] = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="harmonix_stems_") as temp_dir:
+            work_dir = Path(temp_dir)
+            zip_path = work_dir / "stems.zip"
+            zip_path.write_bytes(response.content)
+
+            with zipfile.ZipFile(zip_path, "r") as archive:
+                for info in archive.infolist():
+                    if info.is_dir():
+                        continue
+                    member_name = Path(info.filename).name
+                    suffix = Path(member_name).suffix.lower()
+                    if not member_name or suffix not in ALLOWED_STEM_EXTENSIONS:
+                        continue
+
+                    stem_path = work_dir / member_name
+                    with archive.open(info, "r") as src, stem_path.open("wb") as dst:
+                        dst.write(src.read())
+
+                    file_size = stem_path.stat().st_size
+                    if file_size <= 0:
+                        continue
+
+                    stem_name = stem_path.stem.lower()
+                    stem_id = uuid4()
+                    key = f"{user_id}/audio/{stem_id}{suffix}"
+                    content_type = (
+                        "audio/flac"
+                        if suffix == ".flac"
+                        else (
+                            mimetypes.guess_type(member_name)[0]
+                            or "audio/flac"
+                        )
+                    )
+                    metadata = extract_audio_metadata(stem_path)
+
+                    with stem_path.open("rb") as stem_file:
+                        storage_url = object_storage.upload_fileobj(
+                            stem_file,
+                            key,
+                            content_type,
+                        )
+
+                    uploaded_stems.append(
+                        {
+                            "id": stem_id,
+                            "name": stem_name,
+                            "original_filename": member_name[:255],
+                            "storage_url": storage_url,
+                            "file_format": suffix.lstrip("."),
+                            "file_size_bytes": file_size,
+                            "duration": metadata.duration,
+                            "sample_rate": metadata.sample_rate,
+                            "channels": metadata.channels,
+                        }
+                    )
+
+        if not uploaded_stems:
+            return (
+                {
+                    "status": "failed",
+                    "data": None,
+                    "error": "Stream separation produced no valid stem files.",
+                },
+                [],
+            )
+
+        uploaded_stems.sort(
+            key=lambda item: (STEM_ORDER.get(item["name"], 99), item["name"])
+        )
+        return (
+            {
+                "status": "success",
+                "data": {
+                    "model": "spleeter:4stems",
+                    "stems": [
+                        {"name": item["name"], "audio_id": str(item["id"])}
+                        for item in uploaded_stems
+                    ],
+                },
+                "error": None,
+            },
+            uploaded_stems,
+        )
+    except zipfile.BadZipFile:
+        logger.warning("Stream separation service returned an invalid zip archive")
+        _cleanup_storage_objects([item["storage_url"] for item in uploaded_stems])
+        return (
+            {
+                "status": "failed",
+                "data": None,
+                "error": "Stream separation returned an invalid response archive.",
+            },
+            [],
+        )
+    except StorageError:
+        logger.exception("Could not upload separated stems to object storage")
+        _cleanup_storage_objects([item["storage_url"] for item in uploaded_stems])
+        return (
+            {
+                "status": "failed",
+                "data": None,
+                "error": "Could not store separated stem files.",
+            },
+            [],
+        )
+    except Exception:
+        logger.exception("Failed processing separated stem files")
+        _cleanup_storage_objects([item["storage_url"] for item in uploaded_stems])
+        return (
+            {
+                "status": "failed",
+                "data": None,
+                "error": "Could not process separated stem files.",
+            },
+            [],
+        )
+
+
 @celery_app.task(bind=True, name="tasks.analyse_audio")
 def analyse_audio(self, audio_id: str, user_id: str) -> dict:
     db = SessionLocal()
     temp_path: Path | None = None
+    uploaded_stems: list[dict[str, Any]] = []
+    persisted_stems = False
     try:
         audio = (
             db.query(AudioFileData)
@@ -119,25 +304,26 @@ def analyse_audio(self, audio_id: str, user_id: str) -> dict:
             db.commit()
             return {"status": "FAILED", "audio_id": audio_id, "error": analysis.error_message}
 
-        # Run local librosa analyzers and remote chord service in parallel
-        with ThreadPoolExecutor(max_workers=2) as executor:
+        # Run local librosa analyzers, chord detection, and stem separation in parallel
+        with ThreadPoolExecutor(max_workers=3) as executor:
             local_future = executor.submit(run_analysis, temp_path)
             chord_future = executor.submit(_fetch_chords_from_service, temp_path)
+            stem_separation_future = executor.submit(
+                _separate_streams_via_service,
+                temp_path,
+                audio.user_id,
+            )
 
+            local_error: str | None = None
+            results: dict[str, Any] | None = None
             try:
                 results = local_future.result()
             except ValueError as exc:
                 logger.warning("Analysis validation failed for %s: %s", audio_id, exc)
-                analysis.status = "FAILED"
-                analysis.error_message = str(exc)
-                db.commit()
-                return {"status": "FAILED", "audio_id": audio_id, "error": str(exc)}
+                local_error = str(exc)
             except Exception:
                 logger.exception("Analysis pipeline failed for %s", audio_id)
-                analysis.status = "FAILED"
-                analysis.error_message = "Could not decode or analyse this audio file."
-                db.commit()
-                return {"status": "FAILED", "audio_id": audio_id, "error": analysis.error_message}
+                local_error = "Could not decode or analyse this audio file."
 
             try:
                 chord_result = chord_future.result()
@@ -149,7 +335,66 @@ def analyse_audio(self, audio_id: str, user_id: str) -> dict:
                     "error": "Chord detection service failed unexpectedly.",
                 }
 
+            try:
+                stem_result, uploaded_stems = stem_separation_future.result()
+            except Exception as exc:
+                logger.warning("Unexpected error in stem separation future: %s", exc)
+                stem_result = {
+                    "status": "failed",
+                    "data": None,
+                    "error": "Stream separation service failed unexpectedly.",
+                }
+                uploaded_stems = []
+
+        if local_error is not None or results is None:
+            _cleanup_storage_objects([item["storage_url"] for item in uploaded_stems])
+            uploaded_stems = []
+            analysis.status = "FAILED"
+            analysis.error_message = local_error or "Analysis could not be completed."
+            db.commit()
+            return {"status": "FAILED", "audio_id": audio_id, "error": analysis.error_message}
+
+        old_stem_storage_urls: list[str] = []
+        if uploaded_stems:
+            existing_stems = (
+                db.query(AudioFileData)
+                .filter(
+                    AudioFileData.parent_audio_id == audio.id,
+                    AudioFileData.user_id == audio.user_id,
+                )
+                .all()
+            )
+            old_stem_ids = [stem.id for stem in existing_stems]
+            old_stem_storage_urls = [stem.storage_url for stem in existing_stems]
+
+            if old_stem_ids:
+                db.query(AudioAnalysis).filter(
+                    AudioAnalysis.audio_id.in_(old_stem_ids)
+                ).delete(synchronize_session=False)
+                db.query(AudioFileData).filter(
+                    AudioFileData.id.in_(old_stem_ids),
+                    AudioFileData.user_id == audio.user_id,
+                ).delete(synchronize_session=False)
+
+            for stem in uploaded_stems:
+                db.add(
+                    AudioFileData(
+                        id=stem["id"],
+                        user_id=audio.user_id,
+                        parent_audio_id=audio.id,
+                        original_filename=stem["original_filename"],
+                        storage_url=stem["storage_url"],
+                        file_format=stem["file_format"],
+                        file_size_bytes=stem["file_size_bytes"],
+                        duration=stem["duration"],
+                        sample_rate=stem["sample_rate"],
+                        channels=stem["channels"],
+                        status="STEM",
+                    )
+                )
+
         results["results"]["chords"] = chord_result
+        results["results"]["stems"] = stem_result
 
         successful_results = [
             item for item in results["results"].values() if item.get("status") == "success"
@@ -171,11 +416,20 @@ def analyse_audio(self, audio_id: str, user_id: str) -> dict:
             analysis.error_message = None
 
         db.commit()
+        persisted_stems = True
+        if old_stem_storage_urls:
+            _cleanup_storage_objects(old_stem_storage_urls)
         return {"status": analysis.status, "audio_id": audio_id}
 
     except Exception:
         logger.exception("Analysis task failed for audio %s", audio_id)
+        if not persisted_stems and uploaded_stems:
+            _cleanup_storage_objects([item["storage_url"] for item in uploaded_stems])
         if "analysis" in locals() and analysis:
+            try:
+                db.rollback()
+            except Exception:
+                pass
             analysis.status = "FAILED"
             analysis.error_message = "Analysis could not be completed."
             try:

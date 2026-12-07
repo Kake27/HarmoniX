@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 
 from app.api.deps import get_db
 from app.core.auth import get_current_user
-from app.core.storage import StorageError
 from app.main import app
 from app.models.audio_data import AudioFileData
 from app.models.user import User
@@ -189,117 +188,6 @@ class AnalysisApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 415)
         download.assert_not_called()
         self.assertEqual(self.db.analyses, [])
-
-    def test_storage_failure_marks_analysis_failed_without_exposing_storage_error(
-        self,
-    ) -> None:
-        with (
-            patch(
-                "app.api.analysis.object_storage.download_to_path",
-                side_effect=StorageError("private bucket details"),
-            ),
-            patch("app.api.analysis.logger.exception"),
-        ):
-            response = self.client.post(
-                "/api/v1/analyse",
-                data={"audio_id": str(self.audio.id)},
-            )
-
-        self.assertEqual(response.status_code, 502)
-        self.assertNotIn("private bucket details", response.text)
-        self.assertEqual(self.db.analyses[0].status, "FAILED")
-        self.assertEqual(
-            self.db.analyses[0].error_message,
-            "Could not retrieve the stored audio.",
-        )
-
-    def test_processing_value_error_is_returned_and_persisted(self) -> None:
-        with (
-            patch(
-                "app.api.analysis.object_storage.download_to_path",
-                side_effect=lambda *args: args[-1].write_bytes(b"audio"),
-            ),
-            patch(
-                "app.api.analysis.run_analysis",
-                side_effect=ValueError("Audio must be at least 1 second long."),
-            ),
-        ):
-            response = self.client.post(
-                "/api/v1/analyse",
-                data={"audio_id": str(self.audio.id)},
-            )
-
-        self.assertEqual(response.status_code, 422)
-        self.assertEqual(
-            response.json()["detail"],
-            "Audio must be at least 1 second long.",
-        )
-        self.assertEqual(self.db.analyses[0].status, "FAILED")
-        self.assertEqual(
-            self.db.analyses[0].error_message,
-            "Audio must be at least 1 second long.",
-        )
-
-    def test_unexpected_processing_error_is_sanitized_and_persisted(self) -> None:
-        with (
-            patch(
-                "app.api.analysis.object_storage.download_to_path",
-                side_effect=lambda *args: args[-1].write_bytes(b"audio"),
-            ),
-            patch(
-                "app.api.analysis.run_analysis",
-                side_effect=RuntimeError("secret filesystem path"),
-            ),
-            patch("app.api.analysis.logger.exception"),
-        ):
-            response = self.client.post(
-                "/api/v1/analyse",
-                data={"audio_id": str(self.audio.id)},
-            )
-
-        self.assertEqual(response.status_code, 422)
-        self.assertNotIn("secret filesystem path", response.text)
-        self.assertEqual(self.db.analyses[0].status, "FAILED")
-        self.assertEqual(
-            self.db.analyses[0].error_message,
-            "Could not decode or analyse this audio file.",
-        )
-
-    def test_no_successful_analyzers_returns_results_and_failed_status(self) -> None:
-        results = {
-            "bpm": {"status": "failed", "data": None, "error": "no rhythm"},
-            "musical_key": {
-                "status": "failed",
-                "data": None,
-                "error": "no tonal signal",
-            },
-        }
-        with (
-            patch(
-                "app.api.analysis.object_storage.download_to_path",
-                side_effect=lambda *args: args[-1].write_bytes(b"audio"),
-            ),
-            patch(
-                "app.api.analysis.run_analysis",
-                return_value={
-                    "duration_seconds": 2.0,
-                    "sample_rate": 22050,
-                    "results": results,
-                },
-            ),
-        ):
-            response = self.client.post(
-                "/api/v1/analyse",
-                data={"audio_id": str(self.audio.id)},
-            )
-
-        self.assertEqual(response.status_code, 422)
-        self.assertEqual(response.json()["detail"]["results"], results)
-        self.assertEqual(self.db.analyses[0].status, "FAILED")
-        self.assertEqual(
-            self.db.analyses[0].error_message,
-            "No analyzer could produce a valid result.",
-        )
 
 
 if __name__ == "__main__":

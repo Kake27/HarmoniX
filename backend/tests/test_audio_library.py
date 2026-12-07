@@ -115,16 +115,22 @@ class LibraryDatabase:
 
 
 class DetailDatabase:
-    def __init__(self, audio: AudioFileData | None, analysis=None) -> None:
+    def __init__(self, audio: AudioFileData | None, analysis=None, stems=None) -> None:
         self.audio = audio
         self.analysis = analysis
+        self.stems = list(stems or [])
         self.queries = []
 
     def query(self, model):
         if model is AudioFileData:
-            query = FakeQuery(first=self.audio)
+            audio_queries = [q for q in self.queries if q.model is AudioFileData]
+            if not audio_queries:
+                query = FakeQuery(first=self.audio)
+            else:
+                query = FakeQuery(all=self.stems)
         else:
             query = FakeQuery(first=self.analysis)
+        query.model = model
         self.queries.append(query)
         return query
 
@@ -184,6 +190,46 @@ class AudioLibraryApiTests(unittest.TestCase):
         self.assertEqual(response.items[0].musical_key, "C")
         self.assertNotIn("storage_url", response.items[0].model_dump())
         self.assertEqual(len(db.queries), 4)
+        self.assertTrue(
+            any(
+                getattr(criterion.left, "name", None) == "parent_audio_id"
+                for criterion in db.queries[1].filters
+            )
+        )
+
+    def test_detail_returns_ordered_stems_without_storage_url(self) -> None:
+        audio = make_audio(self.user.id)
+        bass = AudioFileData(
+            id=uuid.uuid4(),
+            user_id=self.user.id,
+            parent_audio_id=audio.id,
+            original_filename="bass.flac",
+            storage_url="s3://audio/user/bass.flac",
+            file_format="flac",
+            file_size_bytes=1024,
+            duration=20.0,
+            sample_rate=44100,
+            channels=2,
+            status="STEM",
+        )
+        vocals = AudioFileData(
+            id=uuid.uuid4(),
+            user_id=self.user.id,
+            parent_audio_id=audio.id,
+            original_filename="vocals.flac",
+            storage_url="s3://audio/user/vocals.flac",
+            file_format="flac",
+            file_size_bytes=1024,
+            duration=20.0,
+            sample_rate=44100,
+            channels=2,
+            status="STEM",
+        )
+
+        response = get_audio(audio.id, self.user, DetailDatabase(audio, stems=[bass, vocals]))
+
+        self.assertEqual([stem.name for stem in response.stems], ["vocals", "bass"])
+        self.assertNotIn("storage_url", response.stems[0].model_dump())
 
     def test_detail_returns_analysis_results_for_owned_audio(self) -> None:
         audio = make_audio(self.user.id)
@@ -356,10 +402,9 @@ class AudioLibraryApiTests(unittest.TestCase):
         self.assertNotIn("private storage details", raised.exception.detail)
         create_presigned_url.assert_called_once()
 
-    @patch("app.api.analysis.run_analysis")
-    @patch("app.api.analysis.object_storage.download_to_path")
-    def test_analysis_persists_full_partial_analyzer_output(
-        self, download_audio, run_analysis
+    @patch("app.api.analysis.analyse_audio_task.delay")
+    def test_stored_analysis_is_queued(
+        self, enqueue_analysis
     ) -> None:
         audio = make_audio(self.user.id)
         db = AnalysisDatabase(audio)
@@ -367,24 +412,7 @@ class AudioLibraryApiTests(unittest.TestCase):
         def override_db():
             yield db
 
-        download_audio.side_effect = lambda _url, path: path.write_bytes(b"audio")
-        analyzer_results = {
-            "bpm": {
-                "status": "success",
-                "data": {"bpm": 120.5, "detected_beats": 40},
-                "error": None,
-            },
-            "musical_key": {
-                "status": "failed",
-                "data": None,
-                "error": "Insufficient tonal information.",
-            },
-        }
-        run_analysis.return_value = {
-            "duration_seconds": 20.0,
-            "sample_rate": 22050,
-            "results": analyzer_results,
-        }
+        enqueue_analysis.return_value = SimpleNamespace(id="task-123")
 
         app.dependency_overrides[get_current_user] = lambda: self.user
         app.dependency_overrides[get_db] = override_db
@@ -397,13 +425,21 @@ class AudioLibraryApiTests(unittest.TestCase):
         finally:
             app.dependency_overrides.clear()
 
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["results"], analyzer_results)
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertEqual(
+            response.json(),
+            {
+                "status": "QUEUED",
+                "audio_id": str(audio.id),
+                "task_id": "task-123",
+                "message": "Audio analysis has been queued.",
+            },
+        )
         self.assertEqual(len(db.analyses), 1)
         persisted = db.analyses[0]
-        self.assertEqual(persisted.status, "PARTIAL")
-        self.assertEqual(persisted.bpm, 120.5)
-        self.assertEqual(persisted.results, analyzer_results)
+        self.assertEqual(persisted.status, "QUEUED")
+        self.assertEqual(persisted.analysis_version, "1")
+        enqueue_analysis.assert_called_once_with(str(audio.id), str(self.user.id))
 
 
 if __name__ == "__main__":

@@ -55,10 +55,22 @@ class PersistedAnalysis(BaseModel):
     results: dict[str, PersistedAnalyzerResult] | None
 
 
+class AudioStemItem(BaseModel):
+    id: uuid.UUID
+    name: str
+    original_filename: str
+    file_format: str
+    file_size_bytes: int
+    duration: float | None
+    sample_rate: int | None
+    channels: int | None
+
+
 class AudioDetailResponse(AudioLibraryItem):
     user_id: uuid.UUID
     parent_audio_id: uuid.UUID | None
     analysis: PersistedAnalysis | None
+    stems: list[AudioStemItem] = Field(default_factory=list)
 
 
 class AudioAccessUrlResponse(BaseModel):
