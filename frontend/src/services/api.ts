@@ -69,10 +69,22 @@ export interface PersistedAnalysis {
   results: Record<string, AnalyserResult> | null;
 }
 
+export interface AudioStem {
+  id: string;
+  name: string;
+  original_filename: string;
+  file_format: string;
+  file_size_bytes: number;
+  duration: number | null;
+  sample_rate: number | null;
+  channels: number | null;
+}
+
 export interface AudioDetailResponse extends AudioLibraryItem {
   user_id: string;
   parent_audio_id: string | null;
   analysis: PersistedAnalysis | null;
+  stems: AudioStem[];
 }
 
 export interface AudioAccessUrlResponse {
@@ -295,9 +307,11 @@ export const api = {
 
   analyseStoredAudio(
     audioId: string,
+    analyzer?: "stems",
   ): Promise<QueuedAnalysisResponse | AnalysisResponse> {
     const formData = new FormData();
     formData.append("audio_id", audioId);
+    if (analyzer) formData.append("analyzer", analyzer);
     return apiFormRequest<QueuedAnalysisResponse | AnalysisResponse>(
       "/analyse",
       formData,

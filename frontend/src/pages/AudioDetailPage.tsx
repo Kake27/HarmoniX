@@ -10,7 +10,7 @@ import { FileInfoStrip } from "../components/audio/FileInfoStrip";
 import { PitchShiftPanel } from "../components/audio/PitchShiftPanel";
 import { PlaybackSpeedPanel } from "../components/audio/PlaybackSpeedPanel";
 import { PlayerTransport } from "../components/audio/PlayerTransport";
-import { StemMixerPlaceholder } from "../components/audio/StemMixerPlaceholder";
+import { StemMixer } from "../components/audio/StemMixer";
 import { WaveformTimeline } from "../components/audio/WaveformTimeline";
 import {
   ALERT_ACTION,
@@ -22,15 +22,10 @@ import {
 } from "../components/audio/styles";
 import { useAuth } from "../contexts/AuthContext";
 import { useMediaPlayer } from "../hooks/useMediaPlayer";
+import { useStemMixer } from "../hooks/useStemMixer";
 import { getInitials } from "../lib/format";
 import { getExpectedKey } from "../lib/music";
 import { api, ApiError, type AudioDetailResponse } from "../services/api";
-
-type AudioWithPitchPreservation = HTMLAudioElement & {
-  preservesPitch?: boolean;
-  mozPreservesPitch?: boolean;
-  webkitPreservesPitch?: boolean;
-};
 
 export default function AudioDetailPage() {
   const { audioId } = useParams<{ audioId: string }>();
@@ -46,13 +41,8 @@ export default function AudioDetailPage() {
   const [analysisError, setAnalysisError] = useState("");
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
-  const [playback, setPlayback] = useState<{
-    audioId: string;
-    url: string;
-    error: string;
-  }>({ audioId: "", url: "", error: "" });
-  const [playbackRate, setPlaybackRate] = useState(1);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
   const [semitones, setSemitones] = useState(0);
   const [isTransposing, setIsTransposing] = useState(false);
   const [transposeError, setTransposeError] = useState("");
@@ -61,35 +51,12 @@ export default function AudioDetailPage() {
     semitones: number;
     url: string;
   } | null>(null);
-  const [volume, setVolume] = useState(1);
-  const [isMuted, setIsMuted] = useState(false);
-  const [isLooping, setIsLooping] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState("");
   const transposedUrlRef = useRef<string | null>(null);
-  const originalAudioRef = useRef<HTMLAudioElement | null>(null);
   const transposedAudioRef = useRef<HTMLAudioElement | null>(null);
   const isMountedRef = useRef(false);
-  const originalPlayer = useMediaPlayer(originalAudioRef);
   const transposedPlayer = useMediaPlayer(transposedAudioRef);
-
-  const applyPlaybackRate = useCallback((audioElement: HTMLAudioElement | null) => {
-    if (!audioElement) return;
-
-    audioElement.playbackRate = playbackRate;
-    audioElement.defaultPlaybackRate = playbackRate;
-
-    const audioWithPitchPreservation = audioElement as AudioWithPitchPreservation;
-    if (typeof audioWithPitchPreservation.preservesPitch === "boolean") {
-      audioWithPitchPreservation.preservesPitch = true;
-    }
-    if (typeof audioWithPitchPreservation.mozPreservesPitch === "boolean") {
-      audioWithPitchPreservation.mozPreservesPitch = true;
-    }
-    if (typeof audioWithPitchPreservation.webkitPreservesPitch === "boolean") {
-      audioWithPitchPreservation.webkitPreservesPitch = true;
-    }
-  }, [playbackRate]);
 
   const revokeTransposedPreview = useCallback(() => {
     if (transposedUrlRef.current) {
@@ -156,58 +123,42 @@ export default function AudioDetailPage() {
   const visibleAudioId =
     audio?.id === audioId && audioOwnerId === currentUserId ? audioId : null;
   const visibleAudio = visibleAudioId ? audio : null;
-  const currentPlayback =
-    playback.audioId === visibleAudioId ? playback : null;
-  const playbackUrl = currentPlayback?.url ?? "";
-  const playbackError = currentPlayback?.error ?? "";
-  const isLoadingPlayback = Boolean(visibleAudio && !currentPlayback);
   const visibleTransposedPreview =
     transposedPreview?.audioId === visibleAudioId ? transposedPreview : null;
+  const stemMixer = useStemMixer(visibleAudioId ?? "", visibleAudio?.stems ?? []);
 
   useEffect(() => {
-    applyPlaybackRate(originalAudioRef.current);
-    applyPlaybackRate(transposedAudioRef.current);
-  }, [applyPlaybackRate, playbackUrl, visibleTransposedPreview?.url]);
-
-  useEffect(() => {
-    const audioElement = originalAudioRef.current;
-    if (!audioElement) return;
-    audioElement.volume = volume;
-    audioElement.muted = isMuted;
-    audioElement.loop = isLooping;
-  }, [volume, isMuted, isLooping, playbackUrl]);
-
-  const refreshPlaybackUrl = useCallback(async (targetAudioId: string) => {
-    try {
-      const access = await api.getAudioAccessUrl(targetAudioId, "inline");
-      setPlayback({ audioId: targetAudioId, url: access.url, error: "" });
-    } catch (requestError: unknown) {
-      if (requestError instanceof ApiError && requestError.status === 401) {
-        await signOut();
-        navigate("/login", { replace: true });
-        return;
-      }
-      setPlayback({
-        audioId: targetAudioId,
-        url: "",
-        error: requestError instanceof Error
-          ? requestError.message
-          : "Could not load audio playback.",
-      });
+    if (stemMixer.isUnauthorized) {
+      void (async () => {
+        try {
+          await signOut();
+          navigate("/login", { replace: true });
+        } catch {
+          setSignOutError("Your session expired and could not be refreshed. Please sign out and try again.");
+        }
+      })();
     }
-  }, [navigate, signOut]);
+  }, [navigate, signOut, stemMixer.isUnauthorized]);
 
   useEffect(() => {
-    if (visibleAudioId) void refreshPlaybackUrl(visibleAudioId);
-  }, [refreshPlaybackUrl, visibleAudioId]);
+    if (!visibleAudioId || !visibleAudio ||
+        (visibleAudio.analysis_status !== "QUEUED" && visibleAudio.analysis_status !== "PROCESSING")) {
+      return;
+    }
 
-  async function handleAnalyse() {
+    const timer = window.setTimeout(() => {
+      void loadAudio(false);
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [loadAudio, visibleAudio, visibleAudioId]);
+
+  async function handleAnalyse(analyzer?: "stems") {
     if (!audioId || isAnalyzing) return;
 
     setIsAnalyzing(true);
     setAnalysisError("");
     try {
-      await api.analyseStoredAudio(audioId);
+      await api.analyseStoredAudio(audioId, analyzer);
       await loadAudio(false);
     } catch (requestError: unknown) {
       if (requestError instanceof ApiError && requestError.status === 401) {
@@ -303,6 +254,7 @@ export default function AudioDetailPage() {
   async function handleDownload() {
     if (!audioId || isDownloading) return;
     setIsDownloading(true);
+    setDownloadError("");
     try {
       const access = await api.getAudioAccessUrl(audioId, "attachment");
       window.location.assign(access.url);
@@ -312,13 +264,9 @@ export default function AudioDetailPage() {
         navigate("/login", { replace: true });
         return;
       }
-      setPlayback((current) => ({
-        audioId,
-        url: current.audioId === audioId ? current.url : "",
-        error: requestError instanceof Error
-          ? requestError.message
-          : "Could not prepare this audio for download.",
-      }));
+      setDownloadError(requestError instanceof Error
+        ? requestError.message
+        : "Could not prepare this audio for download.");
     } finally {
       setIsDownloading(false);
     }
@@ -337,34 +285,31 @@ export default function AudioDetailPage() {
     }
   }
 
-  function handleToggleOriginal() {
+  function handleToggleStemMix() {
     transposedPlayer.pause();
-    originalPlayer.toggle();
+    stemMixer.toggle();
   }
 
   function handleTogglePreview() {
-    originalPlayer.pause();
+    stemMixer.pause();
     transposedPlayer.toggle();
-  }
-
-  function handleVolumeChange(nextVolume: number) {
-    setVolume(nextVolume);
-    setIsMuted(nextVolume === 0);
   }
 
   const metadata = (user?.user_metadata ?? {}) as { name?: string; full_name?: string };
   const displayName = metadata.name || metadata.full_name || user?.email || "Account";
   const displayEmail = user?.email ?? "";
 
-  const playerDuration = originalPlayer.duration || visibleAudio?.duration || 0;
-  const isPlayerDisabled = !playbackUrl;
-  const playbackState = isLoadingPlayback
-    ? "Preparing"
-    : originalPlayer.isPlaying
-      ? "Playing"
-      : originalPlayer.currentTime > 0
-        ? "Paused"
-        : "Ready";
+  const playerDuration = stemMixer.duration || visibleAudio?.duration || 0;
+  const isPlayerDisabled = stemMixer.status !== "ready";
+  const playbackState = stemMixer.status === "loading"
+    ? "Loading stems"
+    : stemMixer.status === "error"
+      ? "Unavailable"
+      : stemMixer.isPlaying
+        ? "Playing"
+        : stemMixer.currentTime > 0
+          ? "Paused"
+          : "Ready";
 
   const expectedKey = visibleAudio?.analysis?.musical_key
     ? getExpectedKey(visibleAudio.analysis.musical_key, visibleAudio.analysis.mode, semitones) ?? "Unavailable"
@@ -490,6 +435,10 @@ export default function AudioDetailPage() {
               </div>
             )}
 
+            {downloadError && (
+              <p role="alert" className={ALERT_BOX}>{downloadError}</p>
+            )}
+
             <section
               aria-labelledby="original-track-heading"
               className="overflow-hidden rounded-xl border border-line bg-panel"
@@ -502,84 +451,60 @@ export default function AudioDetailPage() {
                     </h2>
                     <span
                       className={`inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.08em] ${
-                        originalPlayer.isPlaying ? "text-accent" : "text-subtle"
+                        stemMixer.isPlaying ? "text-accent" : "text-subtle"
                       }`}
                     >
                       <AudioLines
-                        className={`h-3.5 w-3.5 ${originalPlayer.isPlaying ? "animate-pulse" : ""}`}
+                        className={`h-3.5 w-3.5 ${stemMixer.isPlaying ? "animate-pulse" : ""}`}
                         aria-hidden="true"
                       />
                       {playbackState}
                     </span>
                   </div>
 
-                  {isLoadingPlayback && <p role="status" className="sr-only">Preparing audio...</p>}
+                  <p className="m-0 -mt-2 text-[11px] text-subtle">
+                    These player controls play the separated stems together; the original audio is not mixed in.
+                  </p>
 
                   <WaveformTimeline
                     seed={visibleAudio.id}
                     trackName={visibleAudio.original_filename}
-                    currentTime={originalPlayer.currentTime}
+                    currentTime={stemMixer.currentTime}
                     duration={playerDuration}
                     disabled={isPlayerDisabled}
-                    onSeek={originalPlayer.seek}
+                    onSeek={stemMixer.seek}
                   />
 
                   <PlayerTransport
                     trackName={visibleAudio.original_filename}
                     disabled={isPlayerDisabled}
-                    isPlaying={originalPlayer.isPlaying}
-                    currentTime={originalPlayer.currentTime}
+                    isPlaying={stemMixer.isPlaying}
+                    currentTime={stemMixer.currentTime}
                     duration={playerDuration}
-                    isLooping={isLooping}
-                    volume={volume}
-                    isMuted={isMuted}
-                    onTogglePlay={handleToggleOriginal}
-                    onStop={originalPlayer.stop}
-                    onSkip={originalPlayer.skip}
-                    onToggleLoop={() => setIsLooping((value) => !value)}
-                    onToggleMute={() => setIsMuted((value) => !value)}
-                    onVolumeChange={handleVolumeChange}
+                    isLooping={stemMixer.isLooping}
+                    volume={stemMixer.volume}
+                    isMuted={stemMixer.isMuted}
+                    onTogglePlay={handleToggleStemMix}
+                    onStop={stemMixer.stop}
+                    onSkip={stemMixer.skip}
+                    onToggleLoop={stemMixer.toggleLoop}
+                    onToggleMute={stemMixer.toggleMute}
+                    onVolumeChange={stemMixer.setVolume}
                   />
 
-                  {playbackError && (
-                    <div role="alert" className={ALERT_BOX}>
-                      <p className="m-0">{playbackError}</p>
-                      <button
-                        type="button"
-                        onClick={() => void refreshPlaybackUrl(visibleAudio.id)}
-                        disabled={isLoadingPlayback}
-                        className={ALERT_ACTION}
-                      >
-                        Refresh playback
-                      </button>
-                    </div>
-                  )}
-
-                  {playbackUrl && (
-                    <audio
-                      ref={originalAudioRef}
-                      className="hidden"
-                      preload="metadata"
-                      src={playbackUrl}
-                      {...originalPlayer.mediaEvents}
-                      onError={() => setPlayback({
-                        audioId: visibleAudio.id,
-                        url: playbackUrl,
-                        error: "Could not play this audio. The access link may have expired.",
-                      })}
-                      aria-label={`Play ${visibleAudio.original_filename}`}
-                    >
-                      Your browser does not support audio playback.
-                    </audio>
+                  {stemMixer.playbackError && (
+                    <p role="alert" className={`${ALERT_BOX} m-0`}>
+                      {stemMixer.playbackError}
+                    </p>
                   )}
                 </div>
 
                 <AnalysisRail
                   audio={visibleAudio}
-                  currentTime={originalPlayer.currentTime}
+                  currentTime={stemMixer.currentTime}
                   isAnalyzing={isAnalyzing}
                   analysisError={analysisError}
-                  onAnalyse={() => void handleAnalyse()}
+                  onAnalyse={(analyzer) => void handleAnalyse(analyzer)}
                 />
               </div>
 
@@ -613,10 +538,22 @@ export default function AudioDetailPage() {
                   onDownloadPreview={handleDownloadTransposed}
                 />
                 <PlaybackSpeedPanel
-                  playbackRate={playbackRate}
-                  onPlaybackRateChange={setPlaybackRate}
+                  playbackRate={stemMixer.playbackRate}
+                  onPlaybackRateChange={stemMixer.setPlaybackRate}
                 />
-                <StemMixerPlaceholder className="md:col-span-2 xl:col-span-1" />
+                <StemMixer
+                  stems={visibleAudio.stems}
+                  analysisStatus={visibleAudio.analysis_status}
+                  status={stemMixer.status}
+                  error={stemMixer.error}
+                  volumes={stemMixer.stemVolumes}
+                  mutedStems={stemMixer.mutedStems}
+                  onVolumeChange={stemMixer.setStemVolume}
+                  onToggleMute={stemMixer.toggleStemMute}
+                  onReset={stemMixer.resetMix}
+                  onRetry={stemMixer.retry}
+                  className="md:col-span-2 xl:col-span-1"
+                />
               </div>
 
               {visibleTransposedPreview && (

@@ -2,7 +2,7 @@ import logging
 import tempfile
 from pathlib import Path
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
@@ -79,11 +79,17 @@ async def analyse_audio(
     db: Annotated[Session, Depends(get_db)],
     file: Annotated[UploadFile | None, File()] = None,
     audio_id: Annotated[UUID | None, Form()] = None,
+    analyzer: Annotated[Literal["stems"] | None, Form()] = None,
 ) -> AnalysisResponse | QueuedAnalysisResponse:
     if (file is None) == (audio_id is None):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Provide either an uploaded file or an audio ID.",
+        )
+    if analyzer is not None and audio_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Analyzer selection is only supported for stored audio.",
         )
 
     if audio_id is not None:
@@ -128,7 +134,12 @@ async def analyse_audio(
         _commit_analysis(db)
 
         try:
-            task = analyse_audio_task.delay(str(audio.id), str(current_user.id))
+            task_args = (str(audio.id), str(current_user.id))
+            task = (
+                analyse_audio_task.delay(*task_args)
+                if analyzer is None
+                else analyse_audio_task.delay(*task_args, analyzer)
+            )
         except Exception as exc:
             logger.exception("Failed to dispatch analysis task to Celery")
             analysis_record.status = "FAILED"

@@ -257,7 +257,12 @@ def _separate_streams_via_service(
 
 
 @celery_app.task(bind=True, name="tasks.analyse_audio")
-def analyse_audio(self, audio_id: str, user_id: str) -> dict:
+def analyse_audio(
+    self,
+    audio_id: str,
+    user_id: str,
+    analyzer: str | None = None,
+) -> dict:
     db = SessionLocal()
     temp_path: Path | None = None
     uploaded_stems: list[dict[str, Any]] = []
@@ -287,6 +292,43 @@ def analyse_audio(self, audio_id: str, user_id: str) -> dict:
             analysis = AudioAnalysis(audio_id=audio.id, analysis_version="1")
             db.add(analysis)
 
+        if analyzer == "stems":
+            existing_stems = (
+                db.query(AudioFileData)
+                .filter(
+                    AudioFileData.parent_audio_id == audio.id,
+                    AudioFileData.user_id == audio.user_id,
+                )
+                .all()
+            )
+            previous_stems = (analysis.results or {}).get("stems")
+            if (
+                existing_stems
+                and isinstance(previous_stems, dict)
+                and previous_stems.get("status") == "success"
+            ):
+                existing_results = analysis.results or {}
+                successful_results = [
+                    item
+                    for item in existing_results.values()
+                    if isinstance(item, dict) and item.get("status") == "success"
+                ]
+                analysis.status = (
+                    "COMPLETED"
+                    if successful_results
+                    and len(successful_results) == len(existing_results)
+                    else "PARTIAL"
+                    if successful_results
+                    else "FAILED"
+                )
+                analysis.error_message = None
+                db.commit()
+                return {
+                    "status": analysis.status,
+                    "audio_id": audio_id,
+                    "skipped": "stems",
+                }
+
         analysis.status = "PROCESSING"
         analysis.error_message = None
         db.commit()
@@ -304,55 +346,79 @@ def analyse_audio(self, audio_id: str, user_id: str) -> dict:
             db.commit()
             return {"status": "FAILED", "audio_id": audio_id, "error": analysis.error_message}
 
-        # Run local librosa analyzers, chord detection, and stem separation in parallel
-        with ThreadPoolExecutor(max_workers=3) as executor:
-            local_future = executor.submit(run_analysis, temp_path)
-            chord_future = executor.submit(_fetch_chords_from_service, temp_path)
-            stem_separation_future = executor.submit(
-                _separate_streams_via_service,
-                temp_path,
-                audio.user_id,
-            )
-
-            local_error: str | None = None
-            results: dict[str, Any] | None = None
+        if analyzer == "stems":
+            results = {"results": dict(analysis.results or {})}
             try:
-                results = local_future.result()
-            except ValueError as exc:
-                logger.warning("Analysis validation failed for %s: %s", audio_id, exc)
-                local_error = str(exc)
+                stem_result, uploaded_stems = _separate_streams_via_service(
+                    temp_path,
+                    audio.user_id,
+                )
             except Exception:
-                logger.exception("Analysis pipeline failed for %s", audio_id)
-                local_error = "Could not decode or analyse this audio file."
-
-            try:
-                chord_result = chord_future.result()
-            except Exception as exc:
-                logger.warning("Unexpected error in chord future: %s", exc)
-                chord_result = {
-                    "status": "failed",
-                    "data": None,
-                    "error": "Chord detection service failed unexpectedly.",
-                }
-
-            try:
-                stem_result, uploaded_stems = stem_separation_future.result()
-            except Exception as exc:
-                logger.warning("Unexpected error in stem separation future: %s", exc)
+                logger.exception("Unexpected error in stem separation for %s", audio_id)
                 stem_result = {
                     "status": "failed",
                     "data": None,
                     "error": "Stream separation service failed unexpectedly.",
                 }
                 uploaded_stems = []
+            results["results"]["stems"] = stem_result
+        else:
+            # Run local librosa analyzers, chord detection, and stem separation in parallel.
+            with ThreadPoolExecutor(max_workers=3) as executor:
+                local_future = executor.submit(run_analysis, temp_path)
+                chord_future = executor.submit(_fetch_chords_from_service, temp_path)
+                stem_separation_future = executor.submit(
+                    _separate_streams_via_service,
+                    temp_path,
+                    audio.user_id,
+                )
 
-        if local_error is not None or results is None:
-            _cleanup_storage_objects([item["storage_url"] for item in uploaded_stems])
-            uploaded_stems = []
-            analysis.status = "FAILED"
-            analysis.error_message = local_error or "Analysis could not be completed."
-            db.commit()
-            return {"status": "FAILED", "audio_id": audio_id, "error": analysis.error_message}
+                local_error: str | None = None
+                results: dict[str, Any] | None = None
+                try:
+                    results = local_future.result()
+                except ValueError as exc:
+                    logger.warning("Analysis validation failed for %s: %s", audio_id, exc)
+                    local_error = str(exc)
+                except Exception:
+                    logger.exception("Analysis pipeline failed for %s", audio_id)
+                    local_error = "Could not decode or analyse this audio file."
+
+                try:
+                    chord_result = chord_future.result()
+                except Exception as exc:
+                    logger.warning("Unexpected error in chord future: %s", exc)
+                    chord_result = {
+                        "status": "failed",
+                        "data": None,
+                        "error": "Chord detection service failed unexpectedly.",
+                    }
+
+                try:
+                    stem_result, uploaded_stems = stem_separation_future.result()
+                except Exception as exc:
+                    logger.warning("Unexpected error in stem separation future: %s", exc)
+                    stem_result = {
+                        "status": "failed",
+                        "data": None,
+                        "error": "Stream separation service failed unexpectedly.",
+                    }
+                    uploaded_stems = []
+
+            if local_error is not None or results is None:
+                _cleanup_storage_objects([item["storage_url"] for item in uploaded_stems])
+                uploaded_stems = []
+                analysis.status = "FAILED"
+                analysis.error_message = local_error or "Analysis could not be completed."
+                db.commit()
+                return {
+                    "status": "FAILED",
+                    "audio_id": audio_id,
+                    "error": analysis.error_message,
+                }
+
+            results["results"]["chords"] = chord_result
+            results["results"]["stems"] = stem_result
 
         old_stem_storage_urls: list[str] = []
         if uploaded_stems:
@@ -392,9 +458,6 @@ def analyse_audio(self, audio_id: str, user_id: str) -> dict:
                         status="STEM",
                     )
                 )
-
-        results["results"]["chords"] = chord_result
-        results["results"]["stems"] = stem_result
 
         successful_results = [
             item for item in results["results"].values() if item.get("status") == "success"

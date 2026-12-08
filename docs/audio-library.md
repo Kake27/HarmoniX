@@ -12,21 +12,28 @@ Supabase user, in newest-first order:
 - `DELETE /api/v1/audio/{audio_id}`
 
 The detail endpoint returns the latest saved analysis and does not trigger
-processing. An audio file without an analysis row is reported as `PENDING`.
+processing. It includes metadata for child stem files owned by the same user.
+An audio file without an analysis row is reported as `PENDING`.
 The access URL endpoint verifies ownership and creates a 15-minute presigned
-URL for playback (`inline`) or download (`attachment`) from Cloudflare R2.
-The frontend uses the private object store directly for media transfer; signed
-URLs are temporary and are not persisted in the database or browser storage.
+URL for inline access or attachment download from Cloudflare R2. Signed URLs
+are temporary and are not persisted in the database or browser storage.
 
 The transpose endpoint accepts `{"semitones": -6}` through
 `{"semitones": 6}`, downloads an owned original from R2, and streams a
 temporary WAV preview. It preserves the source sample rate and channels,
 rejects files larger than 50 MiB or longer than 10 minutes, and does not save
 the transformed audio to object storage or the database.
-Analysis requests for a stored audio file create a `PROCESSING` analysis record,
-then persist the complete analyzer result map and a terminal `COMPLETED`,
-`PARTIAL`, or `FAILED` status. The existing synchronous analyze endpoint and
-response shape are retained.
+Analysis requests for a stored audio file enqueue background analysis and
+return a `QUEUED` response. The frontend refreshes the detail record while the
+analysis status is `QUEUED` or `PROCESSING`; the worker persists the analyzer
+results and a terminal `COMPLETED`, `PARTIAL`, or `FAILED` status. Successful
+stem separation creates child `audio_files` records linked by
+`parent_audio_id`. When the detail page requests stem generation specifically,
+the worker runs only the stem separator, preserves existing analyzer results,
+and skips separation if successful stem results and child records already
+exist. The general analysis and retry actions continue to run the full pipeline.
+The Spleeter service writes each stem as 24-bit PCM FLAC for compatibility
+with common audio decoders.
 
 Deleting an audio file requires an authenticated owner. The endpoint removes
 the selected file and its recursively derived tracks owned by the same user,
@@ -57,3 +64,16 @@ The protected home page fetches the user's library on mount and supports
 pagination. Selecting an item opens `/audio/{audio_id}`. The detail page fetches
 the record independently, so direct navigation and refresh work without
 navigation state or browser-persisted metadata.
+
+The detail page downloads each available stem from its short-lived signed R2
+URL, decodes the files with Web Audio, and starts them in sync through separate
+gain controls. Stem levels default to 100%; the Stem mixer panel only adjusts
+each stem's volume and mute state. The original-track inline transport controls
+play, pause, seek, loop, and master volume for the synchronized stem mix; it
+does not play the original audio directly. Original download remains available.
+The pitch-shift endpoint processes the original stored track and its preview
+plays independently of the stems. Playback speed is applied equally to every
+stem source so they remain synchronized, and changes the mix's pitch.
+
+The bucket CORS policy must allow the frontend origin to issue `GET` requests
+for signed stem URLs.

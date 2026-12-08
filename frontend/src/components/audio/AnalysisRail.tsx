@@ -10,11 +10,11 @@ import { ALERT_ACTION, EYEBROW, PRIMARY_BUTTON } from "./styles";
 
 interface AnalysisRailProps {
   audio: AudioDetailResponse;
-  /** Playback position of the original track, used to resolve the current chord. */
+  /** Playback position of the stem mix, used to resolve the current chord. */
   currentTime: number;
   isAnalyzing: boolean;
   analysisError: string;
-  onAnalyse: () => void;
+  onAnalyse: (analyzer?: "stems") => void;
 }
 
 export function AnalysisRail({ audio, currentTime, isAnalyzing, analysisError, onAnalyse }: AnalysisRailProps) {
@@ -22,7 +22,15 @@ export function AnalysisRail({ audio, currentTime, isAnalyzing, analysisError, o
   const bpm = analysis?.bpm ?? null;
   const musicalKey = analysis?.musical_key ?? null;
   const mode = analysis?.mode ?? null;
-  const canAnalyse = (status === "PENDING" || status === "FAILED") && !analysisError;
+  const canGenerateStems =
+    audio.stems.length === 0 &&
+    status !== "QUEUED" &&
+    status !== "PROCESSING" &&
+    status !== "FAILED" &&
+    status !== "PENDING";
+  const canAnalyse =
+    (status === "PENDING" || status === "FAILED" || canGenerateStems) &&
+    !analysisError;
   const chordSegments = useMemo(() => getChordSegments(analysis?.results), [analysis?.results]);
   const chordError = getChordError(analysis?.results);
 
@@ -68,10 +76,13 @@ export function AnalysisRail({ audio, currentTime, isAnalyzing, analysisError, o
         />
       )}
 
-      {(status === "PENDING" || status === "PROCESSING" || status === "FAILED" || isAnalyzing || analysisError) && (
+      {(status === "PENDING" || status === "QUEUED" || status === "PROCESSING" || status === "FAILED" || isAnalyzing || analysisError || canAnalyse) && (
         <div className="flex flex-col items-start gap-3 text-xs">
           {status === "PENDING" && !isAnalyzing && (
             <p role="status" className="m-0 text-muted">This track has not been analysed yet.</p>
+          )}
+          {status === "QUEUED" && (
+            <p role="status" className="m-0 text-muted">Analysis is queued and will start shortly.</p>
           )}
           {status === "PROCESSING" && (
             <p role="status" className="m-0 text-muted">Analysis is currently processing.</p>
@@ -90,7 +101,12 @@ export function AnalysisRail({ audio, currentTime, isAnalyzing, analysisError, o
           {analysisError && (
             <div role="alert" className="flex flex-col items-start gap-2">
               <p className="m-0 text-danger">{analysisError}</p>
-              <button type="button" onClick={onAnalyse} disabled={isAnalyzing} className={ALERT_ACTION}>
+              <button
+                type="button"
+                onClick={() => onAnalyse(canGenerateStems ? "stems" : undefined)}
+                disabled={isAnalyzing}
+                className={ALERT_ACTION}
+              >
                 Retry analysis
               </button>
             </div>
@@ -98,7 +114,7 @@ export function AnalysisRail({ audio, currentTime, isAnalyzing, analysisError, o
           {canAnalyse && (
             <button
               type="button"
-              onClick={onAnalyse}
+              onClick={() => onAnalyse(canGenerateStems ? "stems" : undefined)}
               disabled={isAnalyzing}
               className={`${PRIMARY_BUTTON} px-4 py-2 text-xs`}
             >
@@ -106,7 +122,9 @@ export function AnalysisRail({ audio, currentTime, isAnalyzing, analysisError, o
                 ? "Analysing..."
                 : status === "FAILED"
                   ? "Retry analysis"
-                  : "Analyse this audio"}
+                  : canGenerateStems
+                    ? "Generate separated stems"
+                    : "Analyse this audio"}
             </button>
           )}
         </div>

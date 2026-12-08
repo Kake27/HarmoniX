@@ -148,6 +148,20 @@ describe("frontend API client", () => {
     expect((requestAt(1)[1].body as FormData).get("audio_id")).toBe("track-1");
   });
 
+  it("requests only stem generation for a stored audio track", async () => {
+    mockedFetch.mockResolvedValue(response(202, {
+      status: "QUEUED",
+      audio_id: "track-1",
+      task_id: "task-1",
+      message: "Audio analysis has been queued.",
+    }));
+
+    await api.analyseStoredAudio("track-1", "stems");
+
+    expect((requestAt()[1].body as FormData).get("audio_id")).toBe("track-1");
+    expect((requestAt()[1].body as FormData).get("analyzer")).toBe("stems");
+  });
+
   it("uploads a direct analysis file without overriding the multipart boundary", async () => {
     const file = new File(["audio"], "track.mp3", { type: "audio/mpeg" });
     mockedFetch.mockResolvedValue(response(200, { filename: "track.mp3" }));

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AudioDetailPage from "./AudioDetailPage";
 import { api, ApiError, type AnalyserResult, type PersistedAnalysis } from "../services/api";
 import { useAuth } from "../contexts/AuthContext";
+import { useStemMixer } from "../hooks/useStemMixer";
 
 vi.mock("../contexts/AuthContext", () => ({
   useAuth: vi.fn(),
@@ -29,10 +30,16 @@ vi.mock("../services/api", () => ({
   },
 }));
 
+vi.mock("../hooks/useStemMixer", () => ({
+  useStemMixer: vi.fn(),
+}));
+
 const mockedUseAuth = vi.mocked(useAuth);
 const mockedApi = vi.mocked(api);
+const mockedUseStemMixer = vi.mocked(useStemMixer);
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -65,8 +72,52 @@ function audioResponse(
       error_message: null,
       results: null,
     },
+    stems: [
+      {
+        id: "vocals-id",
+        name: "vocals",
+        original_filename: "vocals.flac",
+        file_format: "flac",
+        file_size_bytes: 512,
+        duration: 180,
+        sample_rate: 44100,
+        channels: 2,
+      },
+    ],
     ...overrides,
   };
+}
+
+function stemMixerState(overrides: Partial<ReturnType<typeof useStemMixer>> = {}) {
+  return {
+    status: "ready" as const,
+    error: "",
+    isUnauthorized: false,
+    playbackError: "",
+    currentTime: 0,
+    duration: 180,
+    isPlaying: false,
+    isLooping: false,
+    volume: 1,
+    isMuted: false,
+    playbackRate: 1,
+    stemVolumes: { "vocals-id": 100 },
+    mutedStems: { "vocals-id": false },
+    toggle: vi.fn(),
+    pause: vi.fn(),
+    stop: vi.fn(),
+    seek: vi.fn(),
+    skip: vi.fn(),
+    toggleLoop: vi.fn(),
+    toggleMute: vi.fn(),
+    setVolume: vi.fn(),
+    setPlaybackRate: vi.fn(),
+    setStemVolume: vi.fn(),
+    toggleStemMute: vi.fn(),
+    resetMix: vi.fn(),
+    retry: vi.fn(),
+    ...overrides,
+  } satisfies ReturnType<typeof useStemMixer>;
 }
 
 function analysisWithResults(results: Record<string, AnalyserResult>): PersistedAnalysis {
@@ -83,14 +134,18 @@ function analysisWithResults(results: Record<string, AnalyserResult>): Persisted
 }
 
 function renderAudioDetail() {
-  return render(
+  return render(audioDetailTree());
+}
+
+function audioDetailTree() {
+  return (
     <MemoryRouter initialEntries={["/audio/track-123"]}>
       <Routes>
         <Route path="/audio/:audioId" element={<AudioDetailPage />} />
         <Route path="/" element={<p>Library destination</p>} />
         <Route path="/login" element={<p>Login destination</p>} />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
 }
 
@@ -106,6 +161,7 @@ describe("AudioDetailPage playback rate", () => {
     });
 
     mockedApi.getAudio.mockResolvedValue(audioResponse());
+    mockedUseStemMixer.mockReturnValue(stemMixerState());
 
     mockedApi.getAudioAccessUrl.mockResolvedValue({
       url: "https://example.com/audio.wav",
@@ -115,80 +171,76 @@ describe("AudioDetailPage playback rate", () => {
     mockedApi.transposeAudio.mockResolvedValue(new Blob(["audio"], { type: "audio/wav" }));
   });
 
-  it("defaults to 1× and keeps the current rate in sync with the audio element", async () => {
+  it("restores the original-track inline player with stem playback controls", async () => {
     renderAudioDetail();
 
     await waitFor(() => expect(mockedApi.getAudio).toHaveBeenCalledWith("track-123"));
-    await waitFor(() => expect(mockedApi.getAudioAccessUrl).toHaveBeenCalledWith("track-123", "inline"));
 
     const slider = screen.getByRole("slider", { name: /playback speed in multiples of normal speed/i }) as HTMLInputElement;
-    const originalAudio = screen.getByLabelText("Play track.wav") as HTMLMediaElement;
 
     expect(slider.value).toBe("1");
-    expect(originalAudio.playbackRate).toBe(1);
     expect(document.querySelector('span[aria-live="polite"]')?.textContent).toBe("1×");
+    expect(screen.getByRole("heading", { name: "Original track" })).toBeInTheDocument();
+    expect(screen.getByText(/player controls play the separated stems together/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Play track.wav")).not.toBeInTheDocument();
+    expect(mockedApi.getAudioAccessUrl).not.toHaveBeenCalledWith("track-123", "inline");
+  });
+
+  it("uses the inline player's transport to control stem playback", async () => {
+    const mixer = stemMixerState();
+    mockedUseStemMixer.mockReturnValue(mixer);
+    renderAudioDetail();
+    await screen.findByText("track.wav");
+
+    fireEvent.click(screen.getByRole("button", { name: "Play track.wav player" }));
+
+    expect(mixer.toggle).toHaveBeenCalledOnce();
   });
 
   it("updates the current playback rate when a quick-select option is chosen", async () => {
     renderAudioDetail();
 
     await waitFor(() => expect(mockedApi.getAudio).toHaveBeenCalledWith("track-123"));
-    await waitFor(() => expect(mockedApi.getAudioAccessUrl).toHaveBeenCalledWith("track-123", "inline"));
 
     const slider = screen.getByRole("slider", { name: /playback speed in multiples of normal speed/i }) as HTMLInputElement;
-    const originalAudio = screen.getByLabelText("Play track.wav") as HTMLMediaElement;
 
     fireEvent.click(screen.getByRole("button", { name: /set playback speed to 1.5×/i }));
 
-    await waitFor(() => expect(slider.value).toBe("1.5"));
-    expect(originalAudio.playbackRate).toBe(1.5);
+    expect(slider.value).toBe("1");
+    expect(mockedUseStemMixer.mock.results[0].value.setPlaybackRate).toHaveBeenCalledWith(1.5);
   });
 
-  it("applies the slider-selected rate immediately and respects min/max limits", async () => {
+  it("forwards slider-selected playback rates and respects min/max limits", async () => {
     renderAudioDetail();
 
     await waitFor(() => expect(mockedApi.getAudio).toHaveBeenCalledWith("track-123"));
-    await waitFor(() => expect(mockedApi.getAudioAccessUrl).toHaveBeenCalledWith("track-123", "inline"));
 
     const slider = screen.getByRole("slider", { name: /playback speed in multiples of normal speed/i }) as HTMLInputElement;
-    const originalAudio = screen.getByLabelText("Play track.wav") as HTMLMediaElement;
 
     fireEvent.change(slider, { target: { value: "0.25" } });
-    expect(originalAudio.playbackRate).toBe(0.25);
-
     fireEvent.change(slider, { target: { value: "2" } });
-    expect(originalAudio.playbackRate).toBe(2);
+    expect(mockedUseStemMixer.mock.results[0].value.setPlaybackRate).toHaveBeenNthCalledWith(1, 0.25);
+    expect(mockedUseStemMixer.mock.results[0].value.setPlaybackRate).toHaveBeenNthCalledWith(2, 2);
     expect(slider.max).toBe("2");
     expect(slider.min).toBe("0.25");
   });
 
-  it("resets to the default speed without restarting playback", async () => {
+  it("resets playback speed to default", async () => {
+    const mixer = stemMixerState({ playbackRate: 1.5 });
+    mockedUseStemMixer.mockReturnValue(mixer);
     renderAudioDetail();
 
     await waitFor(() => expect(mockedApi.getAudio).toHaveBeenCalledWith("track-123"));
-    await waitFor(() => expect(mockedApi.getAudioAccessUrl).toHaveBeenCalledWith("track-123", "inline"));
-
-    const slider = screen.getByRole("slider", { name: /playback speed in multiples of normal speed/i }) as HTMLInputElement;
-    const originalAudio = screen.getByLabelText("Play track.wav") as HTMLMediaElement;
-
-    originalAudio.currentTime = 42;
-    fireEvent.change(slider, { target: { value: "1.5" } });
-    expect(originalAudio.currentTime).toBe(42);
 
     fireEvent.click(screen.getByRole("button", { name: /reset playback speed to default/i }));
-    expect(slider.value).toBe("1");
-    expect(originalAudio.playbackRate).toBe(1);
-    expect(originalAudio.currentTime).toBe(42);
+    expect(mixer.setPlaybackRate).toHaveBeenCalledWith(1);
   });
 
-  it("keeps the selected rate on the transposed preview when a new audio source is used", async () => {
+  it("transposes the original audio and keeps stem playback speed off the preview", async () => {
+    mockedUseStemMixer.mockReturnValue(stemMixerState({ playbackRate: 1.5 }));
     renderAudioDetail();
 
     await waitFor(() => expect(mockedApi.getAudio).toHaveBeenCalledWith("track-123"));
-    await waitFor(() => expect(mockedApi.getAudioAccessUrl).toHaveBeenCalledWith("track-123", "inline"));
-
-    const slider = screen.getByRole("slider", { name: /playback speed in multiples of normal speed/i }) as HTMLInputElement;
-    fireEvent.change(slider, { target: { value: "1.5" } });
 
     fireEvent.change(screen.getByLabelText(/pitch shift in semitones/i), { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: /transpose/i }));
@@ -196,24 +248,26 @@ describe("AudioDetailPage playback rate", () => {
     await waitFor(() => expect(mockedApi.transposeAudio).toHaveBeenCalledWith("track-123", 2));
 
     const transposedAudio = await screen.findByLabelText("Play transposed preview");
-    expect((transposedAudio as HTMLMediaElement).playbackRate).toBe(1.5);
+    expect(transposedAudio).toHaveAttribute("src", "blob:mock-audio-preview");
+    expect((transposedAudio as HTMLMediaElement).playbackRate).toBe(1);
   });
 
-  it("does not crash when browser pitch-preservation properties are unsupported", async () => {
+  it("pauses the stem mix when the original-based transposed preview starts", async () => {
+    const mixer = stemMixerState({ isPlaying: true });
+    mockedUseStemMixer.mockReturnValue(mixer);
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
     renderAudioDetail();
+    await screen.findByText("track.wav");
 
-    await waitFor(() => expect(mockedApi.getAudio).toHaveBeenCalledWith("track-123"));
-    await waitFor(() => expect(mockedApi.getAudioAccessUrl).toHaveBeenCalledWith("track-123", "inline"));
+    fireEvent.change(screen.getByLabelText(/pitch shift in semitones/i), {
+      target: { value: "2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Transpose" }));
+    await screen.findByLabelText("Play transposed preview");
+    fireEvent.click(screen.getByRole("button", { name: /^Play$/ }));
 
-    const originalAudio = screen.getByLabelText("Play track.wav") as HTMLMediaElement;
-    const slider = screen.getByRole("slider", { name: /playback speed in multiples of normal speed/i }) as HTMLInputElement;
-
-    delete (originalAudio as Partial<{ preservesPitch: boolean }>).preservesPitch;
-    delete (originalAudio as Partial<{ mozPreservesPitch: boolean }>).mozPreservesPitch;
-    delete (originalAudio as Partial<{ webkitPreservesPitch: boolean }>).webkitPreservesPitch;
-
-    expect(() => fireEvent.change(slider, { target: { value: "1.25" } })).not.toThrow();
-    expect(originalAudio.playbackRate).toBe(1.25);
+    expect(mixer.pause).toHaveBeenCalledOnce();
+    expect(play).toHaveBeenCalledOnce();
   });
 
   it("disables transposition at zero semitones and shows the expected key when shifted", async () => {
@@ -361,21 +415,53 @@ describe("AudioDetailPage playback rate", () => {
     expect(mockedApi.deleteAudio).toHaveBeenCalledTimes(2);
   });
 
-  it("retries playback URL failures and handles expired media sources", async () => {
-    mockedApi.getAudioAccessUrl
-      .mockRejectedValueOnce(new Error("signed URL unavailable"))
-      .mockResolvedValueOnce({ url: "https://example.com/audio.wav", expires_in: 900 });
+  it("retries failed stem loading without requesting an inline original audio URL", async () => {
+    const mixer = stemMixerState({
+      status: "error",
+      error: "Could not load the separated audio. Refresh the stems and try again.",
+    });
+    mockedUseStemMixer.mockReturnValue(mixer);
     renderAudioDetail();
-    await screen.findByText("signed URL unavailable");
+    await screen.findByText(/Could not load the separated audio/);
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh playback" }));
-    const originalAudio = await screen.findByLabelText("Play track.wav");
-    expect(originalAudio).toHaveAttribute("src", "https://example.com/audio.wav");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh stems" }));
+    expect(mixer.retry).toHaveBeenCalledOnce();
+    expect(mockedApi.getAudioAccessUrl).not.toHaveBeenCalledWith("track-123", "inline");
+  });
 
-    fireEvent.error(originalAudio);
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The access link may have expired",
-    );
+  it("offers stem generation again for a completed track without stem files", async () => {
+    mockedApi.getAudio.mockResolvedValue(audioResponse({ stems: [] }));
+    mockedUseStemMixer.mockReturnValue(stemMixerState({ status: "empty" }));
+    renderAudioDetail();
+
+    expect(await screen.findByRole("button", { name: "Generate separated stems" })).toBeInTheDocument();
+    expect(screen.getByText(/Re-analyse this track/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Generate separated stems" }));
+    await waitFor(() => expect(mockedApi.analyseStoredAudio).toHaveBeenCalledWith("track-123", "stems"));
+  });
+
+  it("refreshes detail while analysis is queued so generated stems appear without reload", async () => {
+    const queuedAudio = audioResponse({ analysis_status: "QUEUED" });
+    const completedAudio = audioResponse({ analysis_status: "COMPLETED" });
+    mockedApi.getAudio
+      .mockResolvedValueOnce(queuedAudio)
+      .mockResolvedValueOnce(completedAudio);
+    vi.useFakeTimers();
+    renderAudioDetail();
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Analysis is queued and will start shortly.")).toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+
+    expect(mockedApi.getAudio).toHaveBeenCalledTimes(2);
+    expect(mockedUseStemMixer).toHaveBeenLastCalledWith("track-123", completedAudio.stems);
   });
 
   it("redirects to login after the audio API reports an expired session", async () => {
@@ -412,19 +498,19 @@ describe("AudioDetailPage playback rate", () => {
         }),
       }),
     );
-    renderAudioDetail();
+    const page = renderAudioDetail();
 
-    const originalAudio = (await screen.findByLabelText("Play track.wav")) as HTMLMediaElement;
+    await screen.findByText("track.wav");
     const chordPanel = screen.getByRole("group", { name: "Current chord" });
     expect(within(chordPanel).getByText("N.C.")).toBeInTheDocument();
 
-    originalAudio.currentTime = 1.2;
-    fireEvent.timeUpdate(originalAudio);
+    mockedUseStemMixer.mockReturnValue(stemMixerState({ currentTime: 1.2 }));
+    page.rerender(audioDetailTree());
     expect(within(chordPanel).getByText("F♯m")).toBeInTheDocument();
     expect(within(chordPanel).getByText("F♯ minor")).toBeInTheDocument();
 
-    originalAudio.currentTime = 5;
-    fireEvent.timeUpdate(originalAudio);
+    mockedUseStemMixer.mockReturnValue(stemMixerState({ currentTime: 5 }));
+    page.rerender(audioDetailTree());
     expect(within(chordPanel).getByText("A/C♯")).toBeInTheDocument();
     expect(within(chordPanel).getByText("A major over C♯")).toBeInTheDocument();
   });

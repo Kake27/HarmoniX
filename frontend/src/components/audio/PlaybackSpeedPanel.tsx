@@ -65,6 +65,10 @@ export function PlaybackSpeedPanel({ playbackRate, onPlaybackRateChange }: Playb
         </div>
       </div>
 
+      <p className="m-0 text-[11px] text-subtle">
+        Applies the same speed to every stem to keep playback aligned. Stem mix speed changes pitch.
+      </p>
+
       <div role="group" aria-label="Quick playback speed options" className="grid grid-cols-4 gap-2">
         {PLAYBACK_RATE_OPTIONS.map((option) => {
           const active = Math.abs(playbackRate - option) < 0.001;

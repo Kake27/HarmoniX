@@ -1,6 +1,7 @@
 import unittest
 import uuid
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -8,6 +9,7 @@ from fastapi.testclient import TestClient
 from app.api.deps import get_db
 from app.core.auth import get_current_user
 from app.main import app
+from app.models.audio_analysis import AudioAnalysis
 from app.models.audio_data import AudioFileData
 from app.models.user import User
 
@@ -37,6 +39,9 @@ class FakeQuery:
         self.filters.extend(criteria)
         return self
 
+    def order_by(self, *criteria):
+        return self
+
     def first(self):
         return self.result
 
@@ -44,6 +49,7 @@ class FakeQuery:
 class AnalysisDatabase:
     def __init__(self, audio=None) -> None:
         self.audio = audio
+        self.analysis = None
         self.analyses = []
         self.commits = 0
         self.rollbacks = 0
@@ -52,11 +58,14 @@ class AnalysisDatabase:
 
     def query(self, model):
         self.model = model
-        self.query_object = FakeQuery(self.audio)
+        result = self.audio if model is AudioFileData else self.analysis
+        self.query_object = FakeQuery(result)
         return self.query_object
 
     def add(self, analysis) -> None:
         self.analyses.append(analysis)
+        if isinstance(analysis, AudioAnalysis):
+            self.analysis = analysis
 
     def commit(self) -> None:
         self.commits += 1
@@ -188,6 +197,35 @@ class AnalysisApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 415)
         download.assert_not_called()
         self.assertEqual(self.db.analyses, [])
+
+    def test_stored_analyzer_request_is_queued_for_only_that_analyzer(self) -> None:
+        with patch(
+            "app.api.analysis.analyse_audio_task.delay",
+            return_value=SimpleNamespace(id="task-123"),
+        ) as enqueue:
+            response = self.client.post(
+                "/api/v1/analyse",
+                data={"audio_id": str(self.audio.id), "analyzer": "stems"},
+            )
+
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertEqual(response.json()["task_id"], "task-123")
+        self.assertEqual(
+            enqueue.call_args.args,
+            (str(self.audio.id), str(self.user.id), "stems"),
+        )
+        self.assertEqual(self.db.analysis.status, "QUEUED")
+
+    def test_rejects_analyzer_selection_for_direct_file_upload(self) -> None:
+        with patch("app.api.analysis.run_analysis") as run_analysis:
+            response = self.client.post(
+                "/api/v1/analyse",
+                data={"analyzer": "stems"},
+                files={"file": ("track.wav", b"audio", "audio/wav")},
+            )
+
+        self.assertEqual(response.status_code, 400)
+        run_analysis.assert_not_called()
 
 
 if __name__ == "__main__":

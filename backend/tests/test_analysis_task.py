@@ -344,6 +344,96 @@ class AnalysisTaskTests(unittest.TestCase):
             self.assertEqual(row.status, "STEM")
         self.assertTrue(db.closed)
 
+    def test_stem_request_only_runs_missing_stem_analyzer(self) -> None:
+        db = FakeTaskSession(self.audio, self.analysis)
+        self.analysis.results = {
+            "bpm": {"status": "success", "data": {"bpm": 124.0}, "error": None},
+            "musical_key": {
+                "status": "success",
+                "data": {"key": "A", "mode": "minor"},
+                "error": None,
+            },
+            "chords": {"status": "success", "data": {"chords": []}, "error": None},
+        }
+        uploaded_stems = [
+            {
+                "id": uuid.uuid4(),
+                "name": "vocals",
+                "original_filename": "vocals.flac",
+                "storage_url": f"s3://audio/{self.user_id}/vocals.flac",
+                "file_format": "flac",
+                "file_size_bytes": 100,
+                "duration": 180.0,
+                "sample_rate": 44100,
+                "channels": 2,
+            }
+        ]
+        stem_result = {
+            "status": "success",
+            "data": {"model": "spleeter:4stems", "stems": []},
+            "error": None,
+        }
+
+        with (
+            patch("app.tasks.analysis.SessionLocal", return_value=db),
+            patch(
+                "app.tasks.analysis.object_storage.download_to_path",
+                side_effect=lambda _url, path: path.write_bytes(b"original-audio"),
+            ),
+            patch(
+                "app.tasks.analysis._separate_streams_via_service",
+                return_value=(stem_result, uploaded_stems),
+            ) as separate,
+            patch("app.tasks.analysis.run_analysis") as run_analysis,
+            patch("app.tasks.analysis._fetch_chords_from_service") as fetch_chords,
+        ):
+            outcome = analyse_audio(str(self.audio.id), str(self.user_id), "stems")
+
+        self.assertEqual(outcome["status"], "COMPLETED")
+        self.assertEqual(self.analysis.results["bpm"]["data"]["bpm"], 124.0)
+        self.assertEqual(self.analysis.results["musical_key"]["data"]["key"], "A")
+        self.assertEqual(self.analysis.results["chords"]["status"], "success")
+        self.assertEqual(self.analysis.results["stems"], stem_result)
+        separate.assert_called_once()
+        run_analysis.assert_not_called()
+        fetch_chords.assert_not_called()
+        self.assertTrue(db.closed)
+
+    def test_stem_request_skips_successful_existing_stems(self) -> None:
+        existing_stem = AudioFileData(
+            id=uuid.uuid4(),
+            user_id=self.user_id,
+            parent_audio_id=self.audio.id,
+            original_filename="vocals.flac",
+            storage_url=f"s3://audio/{self.user_id}/vocals.flac",
+            file_format="flac",
+            file_size_bytes=100,
+            status="STEM",
+        )
+        db = FakeTaskSession(
+            self.audio,
+            self.analysis,
+            existing_stems=[existing_stem],
+        )
+        self.analysis.results = {
+            "bpm": {"status": "success", "data": {"bpm": 124.0}, "error": None},
+            "stems": {"status": "success", "data": {"stems": []}, "error": None},
+        }
+
+        with (
+            patch("app.tasks.analysis.SessionLocal", return_value=db),
+            patch("app.tasks.analysis.object_storage.download_to_path") as download,
+            patch("app.tasks.analysis._separate_streams_via_service") as separate,
+        ):
+            outcome = analyse_audio(str(self.audio.id), str(self.user_id), "stems")
+
+        self.assertEqual(outcome["skipped"], "stems")
+        self.assertEqual(outcome["status"], "COMPLETED")
+        download.assert_not_called()
+        separate.assert_not_called()
+        self.assertEqual(self.analysis.status, "COMPLETED")
+        self.assertTrue(db.closed)
+
     def test_stem_separation_failure_marks_partial_without_losing_other_results(self) -> None:
         db = FakeTaskSession(self.audio, self.analysis)
 

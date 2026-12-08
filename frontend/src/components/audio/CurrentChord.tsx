@@ -6,7 +6,7 @@ import type { ChordSegment } from "../../services/api";
 
 interface CurrentChordProps {
   segments: ChordSegment[];
-  /** Playback position of the original track, in seconds. */
+  /** Playback position of the synchronized stem mix, in seconds. */
   currentTime: number;
   /** Message shown when there is no chord timeline (e.g. the chord analyzer failed). */
   unavailableMessage: string;

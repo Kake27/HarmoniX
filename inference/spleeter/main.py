@@ -5,11 +5,15 @@ import tempfile
 import threading
 import zipfile
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncIterator, Union
 
+import numpy as np
 import requests
+import soundfile
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
+from spleeter.audio import Codec
+from spleeter.audio.ffmpeg import FFMPEGProcessAudioAdapter
 from spleeter.model.provider import ModelProvider
 from spleeter.separator import Separator
 from spleeter.utils.configuration import load_configuration
@@ -24,6 +28,28 @@ MAX_SEPARATION_DURATION_SECONDS = 1800.0
 
 _separator: Separator | None = None
 _separator_lock = threading.Lock()
+
+
+class _Flac24AudioAdapter(FFMPEGProcessAudioAdapter):
+    def save(
+        self,
+        path: Union[Path, str],
+        data: np.ndarray,
+        sample_rate: float,
+        codec: Codec = None,
+        bitrate: str = None,
+    ) -> None:
+        if codec == Codec.FLAC:
+            soundfile.write(
+                path,
+                data,
+                int(sample_rate),
+                format="FLAC",
+                subtype="PCM_24",
+            )
+            return
+
+        super().save(path, data, sample_rate, codec, bitrate)
 
 
 def _ensure_model_weights() -> Path:
@@ -76,6 +102,7 @@ def _run_separation(input_path: Path, output_dir: Path, zip_path: Path) -> None:
         separator.separate_to_file(
             audio_descriptor=str(input_path),
             destination=str(output_dir),
+            audio_adapter=_Flac24AudioAdapter(),
             duration=MAX_SEPARATION_DURATION_SECONDS,
             codec="flac",
             filename_format="{instrument}.{codec}",

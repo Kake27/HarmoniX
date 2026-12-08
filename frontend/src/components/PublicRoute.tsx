@@ -1,11 +1,12 @@
 import { Navigate, Outlet } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
+import AuthLoader from "../components/auth/AuthLoader"
 
 export function PublicRoute() {
   const { user, loading } = useAuth();
 
   if (loading) {
-    return <p>Checking your session...</p>;
+    return <AuthLoader />;
   }
 
   if (user) {

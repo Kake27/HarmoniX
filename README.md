@@ -1,7 +1,7 @@
 # Harmonix
 
 For an implementation-focused project map, API/data-flow details, test
-commands, and known gaps, see [Harmonix_AI_Agent_Handoff.md](./Harmonix_AI_Agent_Handoff.md).
+commands, and known gaps, see [AGENTS.md](./AGENTS.md).
 
 ## Run with Docker Compose
 
@@ -35,7 +35,7 @@ secrets. Keep database passwords and R2 secret keys private; do not commit `.env
 `docker compose down` stops and removes the app containers; it does not delete
 database records or objects stored in R2.
 
-GitHub Actions validates the Compose configuration and builds both Docker images
+GitHub Actions validates the Compose configuration and builds the Compose images
 on pushes and pull requests. The validation uses `.env.example` placeholders and
 does not publish images or require production credentials.
 
