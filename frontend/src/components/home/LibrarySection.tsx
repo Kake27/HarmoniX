@@ -17,7 +17,7 @@ interface LibrarySectionProps {
   onUpload: () => void;
 }
 
-type StatusTone = "analyzed" | "analyzing" | "queued" | "failed" | "other";
+type StatusTone = "analyzed" | "analyzing" | "queued" | "failed" | "partial" | "other";
 
 function getStatusTone(status: string): StatusTone {
   const value = status.toLowerCase();
@@ -25,6 +25,7 @@ function getStatusTone(status: string): StatusTone {
   if (/analy[sz]ing|processing|running/.test(value)) return "analyzing";
   if (/queue|pending|waiting/.test(value)) return "queued";
   if (/fail|error/.test(value)) return "failed";
+  if (/partial/.test(value)) return "partial";
   return "other";
 }
 
@@ -33,6 +34,7 @@ const STATUS_STYLES: Record<StatusTone, { label: string; text: string; dot: stri
   analyzing: { label: "Analyzing", text: "text-accent", dot: "" },
   queued: { label: "Queued", text: "text-warn", dot: "bg-warn" },
   failed: { label: "Failed", text: "text-danger", dot: "bg-danger" },
+  partial: { label: "Partial", text: "text-warn", dot: "bg-warn"},
   other: { label: "Unknown", text: "text-muted", dot: "bg-muted" },
 };
 
