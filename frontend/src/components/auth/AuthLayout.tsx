@@ -39,7 +39,7 @@ export function AuthLayout({
             <rect x="17" y="4" width="2" height="16" rx="1" />
             <rect x="21" y="9" width="2" height="6" rx="1" />
           </svg>
-          <span>Harmonix</span>
+          <span>HarmoniX</span>
         </div>
         <span className="inline-flex items-center gap-2 text-[13px] text-muted md:text-sm">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -99,7 +99,7 @@ export function AuthLayout({
         <span className="text-center font-sans text-[13px] tracking-normal text-muted">
           Your sound. Your space. Only you can access your audio.
         </span>
-        <span className="w-full text-center text-subtle uppercase sm:w-auto">Harmonix / v.2.4</span>
+        <span className="w-full text-center text-subtle uppercase sm:w-auto">HarmoniX / v.1.0</span>
       </footer>
     </div>
   );

@@ -103,7 +103,7 @@ export default function LoginPage() {
         </AuthSubmit>
       </form>
 
-      <AuthSwitch prompt="New to Harmonix?" to="/signup" label="Sign up" />
+      <AuthSwitch prompt="New to HarmoniX?" to="/signup" label="Sign up" />
     </AuthLayout>
   );
 }

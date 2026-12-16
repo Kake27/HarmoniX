@@ -82,7 +82,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title="Harmonix Stem Separation API", lifespan=lifespan)
+app = FastAPI(title="HarmoniX Stem Separation API", lifespan=lifespan)
 
 
 def _get_separator() -> Separator:

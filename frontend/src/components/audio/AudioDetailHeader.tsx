@@ -18,11 +18,11 @@ export function AudioDetailHeader({ name, email, initials, signingOut, onSignOut
       <div className={`${PAGE_CONTAINER} flex h-16 items-center justify-between gap-4 sm:h-20`}>
         <Link
           to="/"
-          aria-label="Harmonix, go to your library"
+          aria-label="HarmoniX, go to your library"
           className={`flex items-center gap-2.5 rounded-md text-ink no-underline ${FOCUS_RING}`}
         >
           <AudioLines className="h-7 w-7 text-accent" strokeWidth={2.25} />
-          <span className="text-xl font-normal tracking-tight sm:text-[22px]">Harmonix</span>
+          <span className="text-xl font-normal tracking-tight sm:text-[22px]">HarmoniX</span>
         </Link>
 
         <UserMenu

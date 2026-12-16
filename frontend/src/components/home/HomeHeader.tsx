@@ -34,7 +34,7 @@ export function HomeHeader({
         <div className="flex items-center gap-8">
           <div className="flex items-center gap-2.5">
             <AudioLines className="h-6 w-6 text-accent" strokeWidth={2.25} />
-            <span className="text-lg font-medium tracking-tight text-ink">Harmonix</span>
+            <span className="text-lg font-medium tracking-tight text-ink">HarmoniX</span>
           </div>
 
           <nav className="flex h-16 items-stretch gap-1" aria-label="Main">

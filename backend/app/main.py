@@ -20,8 +20,8 @@ class LocalMediaAccessLogFilter(logging.Filter):
 
 logging.getLogger("uvicorn.access").addFilter(LocalMediaAccessLogFilter())
 
-app = FastAPI(title="Harmonix API",
-              description="Backend API for Harmonix.",
+app = FastAPI(title="HarmoniX API",
+              description="Backend API for HarmoniX.",
               version="0.1.0")
 
 app.add_middleware(
