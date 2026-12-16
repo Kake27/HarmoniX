@@ -1,10 +1,6 @@
 .env
-audio_data/
-docs/
 __pycache__/
 .venv
-CLAUDE.md
-AGENTS.md
 pretrained_models
 # Logs
 logs
