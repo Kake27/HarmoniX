@@ -42,7 +42,7 @@ describe("route guards", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByText("Checking your session...")).toBeInTheDocument();
+    expect(screen.getByRole("main", { name: "Authenticating" })).toBeInTheDocument();
     expect(screen.queryByText("Private content")).not.toBeInTheDocument();
   });
 

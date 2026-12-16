@@ -21,6 +21,7 @@ import {
   SECONDARY_BUTTON,
 } from "../components/audio/styles";
 import { useAuth } from "../contexts/AuthContext";
+import { isLocalAuth } from "../lib/authMode";
 import { useMediaPlayer } from "../hooks/useMediaPlayer";
 import { useStemMixer } from "../hooks/useStemMixer";
 import { getInitials } from "../lib/format";
@@ -322,7 +323,7 @@ export default function AudioDetailPage() {
         email={displayEmail}
         initials={getInitials(displayName)}
         signingOut={signingOut}
-        onSignOut={() => void handleSignOut()}
+        onSignOut={isLocalAuth() ? undefined : () => void handleSignOut()}
       />
 
       <main className={`${PAGE_CONTAINER} flex-1 pb-14 pt-6 sm:pb-16 sm:pt-8`}>

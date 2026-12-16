@@ -1,14 +1,20 @@
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import AnyHttpUrl, SecretStr
+from pydantic import AnyHttpUrl, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+
+
+LOCAL_HOSTS = ("localhost", "127.0.0.1")
 
 
 class Settings(BaseSettings):
     database_url: str
-    supabase_url: str
-    supabase_publishable_key: str
+    auth_mode: Literal["auto", "local", "supabase"] = "supabase"
+    supabase_url: str = ""
+    supabase_publishable_key: str = ""
 
     frontend_url: str = "http://localhost:5173"
     storage_backend: Literal["auto", "r2"] = "auto"
@@ -31,6 +37,27 @@ class Settings(BaseSettings):
         env_ignore_empty=True,
         extra="ignore",
     )
+
+    @model_validator(mode="after")
+    def configure_auth(self) -> "Settings":
+        has_url = bool(self.supabase_url.strip())
+        has_key = bool(self.supabase_publishable_key.strip())
+        if self.auth_mode == "auto":
+            self.auth_mode = "supabase" if has_url or has_key else "local"
+
+        if self.auth_mode == "supabase":
+            if not (has_url and has_key):
+                raise ValueError("Supabase auth requires SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY.")
+            return self
+
+        frontend_origin = urlsplit(self.frontend_url)
+        if frontend_origin.scheme not in {"http", "https"} or frontend_origin.hostname not in LOCAL_HOSTS:
+            raise ValueError("Local auth requires a localhost or 127.0.0.1 FRONTEND_URL.")
+
+        database = make_url(self.database_url)
+        if database.host not in (*LOCAL_HOSTS, "db") or {"host", "hostaddr"} & database.query.keys():
+            raise ValueError("Local auth requires the bundled or a loopback PostgreSQL database.")
+        return self
 
 
 settings = Settings()

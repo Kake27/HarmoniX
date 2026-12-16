@@ -9,7 +9,7 @@ interface AudioDetailHeaderProps {
   email: string;
   initials: string;
   signingOut: boolean;
-  onSignOut: () => void;
+  onSignOut?: () => void;
 }
 
 export function AudioDetailHeader({ name, email, initials, signingOut, onSignOut }: AudioDetailHeaderProps) {

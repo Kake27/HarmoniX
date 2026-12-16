@@ -3,9 +3,11 @@ import re
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api import audio, users, analysis
-from app.core.config import settings
+from app.core.auth import LOCAL_AUTH_HEADER
+from app.core.config import LOCAL_HOSTS, settings
 
 
 class LocalMediaAccessLogFilter(logging.Filter):
@@ -27,8 +29,11 @@ app.add_middleware(
     allow_origins=[settings.frontend_url],
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Accept", "Range"]
+    allow_headers=["Authorization", "Content-Type", "Accept", "Range", LOCAL_AUTH_HEADER]
 )
+
+if settings.auth_mode == "local":
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS, www_redirect=False)
 
 app.include_router(users.router, prefix="/api/v1")
 app.include_router(audio.router, prefix="/api/v1")

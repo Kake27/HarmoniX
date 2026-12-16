@@ -11,7 +11,7 @@ interface HomeHeaderProps {
   email: string;
   initials: string;
   signingOut: boolean;
-  onSignOut: () => void;
+  onSignOut?: () => void;
 }
 
 const TABS: { id: HomeTab; label: string; icon: LucideIcon }[] = [

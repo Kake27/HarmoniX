@@ -6,10 +6,10 @@ row with a stable `storage_url`. R2 uses `s3://bucket/key`. Local storage uses
 
 ## Local development
 
-1. Copy the root `.env.example` to `.env` and set your Supabase Auth URL and
-   publishable key. Leave `DATABASE_URL` blank for the bundled Postgres database.
-2. Leave `STORAGE_BACKEND=auto` and all four `R2_*` settings blank. Use a
-   development database for the local records.
+1. The default Compose setup uses the bundled Postgres database and one local
+   user. For an existing `.env`, set `AUTH_MODE=local` and leave `DATABASE_URL`
+   blank to use that setup.
+2. Leave `STORAGE_BACKEND=auto` and all four `R2_*` settings blank.
 3. Run `docker compose up --build` from the repository root. Compose applies
    pending Alembic migrations to the bundled Postgres database before FastAPI
    and Celery start. They share the `audio_data` volume for originals and stems.

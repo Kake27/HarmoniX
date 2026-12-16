@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import type { Session } from "@supabase/supabase-js";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthProvider, useAuth } from "./AuthContext";
 import { supabase } from "../lib/supabase";
@@ -56,6 +56,11 @@ function renderProvider() {
 }
 
 describe("AuthProvider", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     authChange = undefined;
@@ -85,6 +90,27 @@ describe("AuthProvider", () => {
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent("listener@example.com");
     });
+  });
+
+  it("opens the local library without restoring a Supabase session", async () => {
+    vi.stubEnv("VITE_AUTH_MODE", "local");
+    const fetchProfile = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: "local-user", email: "local-user@example.com", name: "Local user" }),
+    });
+    vi.stubGlobal("fetch", fetchProfile);
+
+    renderProvider();
+
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("local-user@example.com"));
+    expect(fetchProfile).toHaveBeenCalledWith(
+      expect.stringMatching(/\/users\/me$/),
+      expect.objectContaining({
+        headers: expect.objectContaining({ "X-Harmonix-Local": "1" }),
+      }),
+    );
+    expect(mockedAuth.getSession).not.toHaveBeenCalled();
+    expect(mockedAuth.onAuthStateChange).not.toHaveBeenCalled();
   });
 
   it("updates session state when Supabase emits an auth change", async () => {

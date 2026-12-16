@@ -1,11 +1,15 @@
 import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 
+import { isLocalAuth } from "../lib/authMode";
 import { supabase } from "../lib/supabase";
+import { api } from "../services/api";
+
+type AuthUser = Pick<User, "id" | "email" | "user_metadata">;
 
 interface AuthContextValue {
   session: Session | null;
-  user: User | null;
+  user: AuthUser | null;
   loading: boolean;
   signOut: () => Promise<void>;
 }
@@ -13,11 +17,39 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const localAuth = isLocalAuth();
   const [session, setSession] = useState<Session | null>(null);
+  const [localUser, setLocalUser] = useState<AuthUser | null>(null);
+  const [localError, setLocalError] = useState("");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
+
+    if (localAuth) {
+      void api.getMyProfile()
+        .then((profile) => {
+          if (active) {
+            setLocalUser({
+              id: profile.id,
+              email: profile.email,
+              user_metadata: { name: profile.name },
+            });
+          }
+        })
+        .catch((error: unknown) => {
+          if (active) {
+            setLocalError(error instanceof Error ? error.message : "Request failed.");
+          }
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+
+      return () => {
+        active = false;
+      };
+    }
 
     // Subscribe first so auth changes are observed during initialization.
     const {
@@ -56,21 +88,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       active = false;
       subscription.unsubscribe();
     };
-  }, []);
+  }, [localAuth]);
 
   const signOut = useCallback(async () => {
+    if (localAuth) return;
     const { error } = await supabase.auth.signOut();
 
     if (error) {
         throw error;
     }
-  }, [])
+  }, [localAuth]);
+
+  if (localError) {
+    return (
+      <main className="grid min-h-screen place-content-center gap-4 bg-canvas p-6 text-center text-ink">
+        <p role="alert">Could not open your local library. {localError}</p>
+        <button type="button" className="text-accent" onClick={() => window.location.reload()}>
+          Reload
+        </button>
+      </main>
+    );
+  }
 
   return (
     <AuthContext.Provider
       value={{
         session,
-        user: session?.user ?? null,
+        user: localAuth ? localUser : session?.user ?? null,
         loading,
         signOut,
       }}

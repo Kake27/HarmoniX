@@ -2,7 +2,7 @@ from typing import Any
 from uuid import UUID
 
 import httpx
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -13,6 +13,8 @@ from app.models.user import User
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
+LOCAL_USER_ID = UUID("38cb1de7-9824-45df-b2be-2bef813225af")
+LOCAL_AUTH_HEADER = "X-Harmonix-Local"
 
 
 def get_current_user(
@@ -20,7 +22,19 @@ def get_current_user(
         bearer_scheme
     ),
     db: Session = Depends(get_db),
+    local_request: str | None = Header(default=None, alias=LOCAL_AUTH_HEADER),
 ) -> User:
+    if settings.auth_mode == "local":
+        if local_request != "1":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Local app requests require the X-Harmonix-Local header.",
+            )
+        user = db.get(User, LOCAL_USER_ID)
+        if user is not None:
+            return user
+        return _sync_profile(db, LOCAL_USER_ID, "local-user@example.com", "Local user")
+
     # 1. Require a bearer token.
     if credentials is None:
         raise HTTPException(
@@ -95,10 +109,12 @@ def get_current_user(
     if name is not None:
         name = name[:100]
 
-    # 3. Create the profile if missing, or synchronize it if present.
-    # The UUID comes from Supabase's validated Auth response.
+    return _sync_profile(db, auth_user_id, email, name)
+
+
+def _sync_profile(db: Session, user_id: UUID, email: str, name: str | None) -> User:
     statement = insert(User).values(
-        id=auth_user_id,
+        id=user_id,
         email=email,
         name=name,
     )
@@ -115,7 +131,7 @@ def get_current_user(
         db.execute(statement)
         db.commit()
 
-        user = db.get(User, auth_user_id)
+        user = db.get(User, user_id)
 
         if user is None:
             raise HTTPException(

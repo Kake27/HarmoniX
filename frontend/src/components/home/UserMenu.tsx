@@ -6,7 +6,7 @@ interface UserMenuProps {
   email: string;
   initials: string;
   signingOut: boolean;
-  onSignOut: () => void;
+  onSignOut?: () => void;
 }
 
 export function UserMenu({ name, email, initials, signingOut, onSignOut }: UserMenuProps) {
@@ -58,20 +58,24 @@ export function UserMenu({ name, email, initials, signingOut, onSignOut }: UserM
             <p className="truncate text-sm font-medium text-ink">{name}</p>
             <p className="truncate text-xs text-subtle">{email}</p>
           </div>
-          <div className="my-1 h-px bg-line" />
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setOpen(false);
-              onSignOut();
-            }}
-            disabled={signingOut}
-            className="flex w-full items-center gap-3 rounded-lg border-0 bg-transparent px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-white/5 hover:text-danger disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <LogOut className="h-4 w-4" />
-            {signingOut ? "Logging out..." : "Log out"}
-          </button>
+          {onSignOut && (
+            <>
+              <div className="my-1 h-px bg-line" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  onSignOut();
+                }}
+                disabled={signingOut}
+                className="flex w-full items-center gap-3 rounded-lg border-0 bg-transparent px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-white/5 hover:text-danger disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <LogOut className="h-4 w-4" />
+                {signingOut ? "Logging out..." : "Log out"}
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

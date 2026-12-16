@@ -8,6 +8,7 @@ import { HomeHeader, type HomeTab } from "../components/home/HomeHeader";
 import { LibrarySection } from "../components/home/LibrarySection";
 import { ProfilePanel } from "../components/home/ProfilePanel";
 import { useAuth } from "../contexts/AuthContext";
+import { isLocalAuth } from "../lib/authMode";
 import { getInitials } from "../lib/format";
 import {
   api,
@@ -288,7 +289,7 @@ export default function HomePage() {
   const displayName = profile?.name || profile?.email || user?.email || "Account";
   const displayEmail = profile?.email ?? user?.email ?? "";
   const initials = getInitials(displayName);
-  const firstName = profile?.name?.split(" ")[0];
+  const firstName = isLocalAuth() ? "User" : profile?.name?.split(" ")[0];
   const greeting = getGreeting(new Date());
 
   return (
@@ -300,7 +301,7 @@ export default function HomePage() {
         email={displayEmail}
         initials={initials}
         signingOut={signingOut}
-        onSignOut={() => void handleSignOut()}
+        onSignOut={isLocalAuth() ? undefined : () => void handleSignOut()}
       />
 
       <main className="mx-auto w-full max-w-[1200px] flex-1 px-5 py-10 sm:px-8 sm:py-14 my-0">

@@ -8,9 +8,11 @@ import httpx
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app.api.deps import get_db
-from app.core.auth import get_current_user
+from app.core.auth import LOCAL_AUTH_HEADER, LOCAL_USER_ID, get_current_user
+from app.core.config import Settings
 from app.main import app
 from app.models.user import User
 
@@ -230,7 +232,7 @@ class AuthenticationApiTests(unittest.TestCase):
             yield AuthDatabase()
 
         app.dependency_overrides[get_db] = override_db
-        response = self.client.get("/api/v1/users/me")
+        response = self.client.get("/api/v1/users/me", headers={LOCAL_AUTH_HEADER: "1"})
 
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.headers["www-authenticate"], "Bearer")
@@ -252,6 +254,58 @@ class AuthenticationApiTests(unittest.TestCase):
         self.assertEqual(response.json()["id"], str(user.id))
         self.assertEqual(response.json()["email"], user.email)
         self.assertNotIn("password", response.json())
+
+    @patch("app.core.auth.settings.auth_mode", "local")
+    @patch("app.core.auth.httpx.get")
+    def test_local_profile_is_created_without_supabase_and_reused(self, supabase_request) -> None:
+        user = User(
+            id=LOCAL_USER_ID,
+            email="local-user@example.com",
+            name="Local user",
+            created_at=datetime.now(timezone.utc),
+        )
+        db = AuthDatabase(user)
+        app.dependency_overrides[get_db] = lambda: db
+        headers = {LOCAL_AUTH_HEADER: "1"}
+
+        self.assertEqual(self.client.get("/api/v1/users/me").status_code, 403)
+        with patch.object(db, "get", side_effect=(None, user, user)) as get:
+            for _ in range(2):
+                response = self.client.get("/api/v1/users/me", headers=headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["id"], str(LOCAL_USER_ID))
+
+        self.assertEqual(get.call_count, 3)
+        self.assertTrue(db.committed)
+        self.assertEqual(db.statement.compile().params["id"], LOCAL_USER_ID)
+        supabase_request.assert_not_called()
+
+
+class AuthSettingsTests(unittest.TestCase):
+    def test_auto_selects_local_only_for_local_configuration(self) -> None:
+        values = {
+            "auth_mode": "auto",
+            "supabase_url": "",
+            "supabase_publishable_key": "",
+            "database_url": "postgresql+psycopg://test:test@db:5432/harmonix",
+            "frontend_url": "http://localhost:5173",
+        }
+        self.assertEqual(Settings(_env_file=None, **values).auth_mode, "local")
+        hosted = {
+            **values,
+            "database_url": "postgresql+psycopg://test:test@postgres.example.com/harmonix",
+            "supabase_url": "https://project.supabase.co",
+            "supabase_publishable_key": "test-key",
+        }
+        self.assertEqual(Settings(_env_file=None, **hosted).auth_mode, "supabase")
+        for overrides in (
+            {"database_url": hosted["database_url"]},
+            {"frontend_url": "https://app.example.com"},
+            {"supabase_url": hosted["supabase_url"]},
+            {"auth_mode": "supabase"},
+        ):
+            with self.subTest(overrides=overrides), self.assertRaises(ValidationError):
+                Settings(_env_file=None, **(values | overrides))
 
 
 if __name__ == "__main__":

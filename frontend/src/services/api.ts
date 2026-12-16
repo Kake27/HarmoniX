@@ -1,3 +1,4 @@
+import { isLocalAuth } from "../lib/authMode";
 import { supabase } from "../lib/supabase";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, "");
@@ -152,7 +153,11 @@ export class ApiError extends Error {
   }
 }
 
-async function getAccessToken(): Promise<string> {
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  if (isLocalAuth()) {
+    return { "X-Harmonix-Local": "1" };
+  }
+
   const {
     data: { session },
     error: sessionError,
@@ -166,7 +171,7 @@ async function getAccessToken(): Promise<string> {
     throw new ApiError("Please sign in to continue.", 401);
   }
 
-  return session.access_token;
+  return { Authorization: `Bearer ${session.access_token}` };
 }
 
 async function getErrorMessage(response: Response): Promise<string> {
@@ -196,12 +201,10 @@ async function getErrorMessage(response: Response): Promise<string> {
 }
 
 async function apiRequest<T>(path: string): Promise<T> {
-  const token = await getAccessToken();
-
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: "GET",
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...await getAuthHeaders(),
       Accept: "application/json",
     },
   });
@@ -214,11 +217,10 @@ async function apiRequest<T>(path: string): Promise<T> {
 }
 
 async function apiDeleteRequest(path: string): Promise<void> {
-  const token = await getAccessToken();
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: "DELETE",
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...await getAuthHeaders(),
       Accept: "application/json",
     },
   });
@@ -229,11 +231,10 @@ async function apiDeleteRequest(path: string): Promise<void> {
 }
 
 async function apiFormRequest<T>(path: string, formData: FormData): Promise<T> {
-  const token = await getAccessToken();
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...await getAuthHeaders(),
       Accept: "application/json",
     },
     body: formData,
@@ -250,11 +251,10 @@ async function apiBlobRequest(
   path: string,
   body: AudioTransposeRequest,
 ): Promise<Blob> {
-  const token = await getAccessToken();
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...await getAuthHeaders(),
       Accept: "audio/wav",
       "Content-Type": "application/json",
     },
@@ -328,25 +328,9 @@ export const api = {
     );
   },
 
-  async analyseAudio(file: File): Promise<AnalysisResponse> {
-    const token = await getAccessToken();
+  analyseAudio(file: File): Promise<AnalysisResponse> {
     const formData = new FormData();
     formData.append("file", file);
-
-    const response = await fetch(`${API_BASE_URL}/analyse`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-      },
-      // Do not set Content-Type manually; the browser supplies the multipart boundary.
-      body: formData,
-    });
-
-    if (!response.ok) {
-      throw new ApiError(await getErrorMessage(response), response.status);
-    }
-
-    return (await response.json()) as AnalysisResponse;
+    return apiFormRequest<AnalysisResponse>("/analyse", formData);
   },
 };
