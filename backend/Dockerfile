@@ -8,7 +8,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg libsndfile1 \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --uid 10001 harmonix
+    && useradd --create-home --uid 10001 harmonix \
+    && install -d -m 0700 -o harmonix -g harmonix /home/harmonix/audio_data
 
 WORKDIR /app
 

@@ -1,4 +1,6 @@
 .env
+audio_data/
+docs/
 __pycache__/
 .venv
 CLAUDE.md

@@ -1,6 +1,9 @@
+import io
+import tempfile
 import unittest
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -15,7 +18,7 @@ from app.api.audio import (
     list_audio,
 )
 from app.core.auth import get_current_user
-from app.core.storage import StorageError
+from app.core.storage import LocalStorage, ObjectStorage, StorageError
 from app.main import app
 from app.models.audio_analysis import AudioAnalysis
 from app.models.audio_data import AudioFileData
@@ -168,6 +171,55 @@ class EmptyLibraryDatabase:
         return query
 
 
+class LocalMediaApiTests(unittest.TestCase):
+    def test_signed_url_serves_ranges_and_attachment_with_no_bearer_token(self) -> None:
+        user = User(id=uuid.uuid4(), email="listener@example.com")
+        audio = make_audio(user.id)
+        with tempfile.TemporaryDirectory() as directory, TestClient(app) as client:
+            storage = LocalStorage(Path(directory))
+            audio.storage_url = storage.upload_fileobj(
+                io.BytesIO(b"audio"), f"{user.id}/audio/{audio.id}.wav", "audio/wav"
+            )
+            api_path = f"/api/v1/audio/{audio.id}"
+            app.dependency_overrides[get_db] = lambda: DetailDatabase(audio)
+            app.dependency_overrides[get_current_user] = lambda: user
+            self.addCleanup(app.dependency_overrides.pop, get_db, None)
+            self.addCleanup(app.dependency_overrides.pop, get_current_user, None)
+
+            with patch("app.api.audio.object_storage", storage):
+                inline_response = client.get(f"{api_path}/access-url")
+                self.assertEqual(inline_response.status_code, 200)
+                self.assertEqual(inline_response.json()["expires_in"], 900)
+                inline = inline_response.json()["url"]
+                attachment = client.get(
+                    f"{api_path}/access-url", params={"disposition": "attachment"}
+                ).json()["url"]
+                app.dependency_overrides.pop(get_current_user)
+
+                response = client.get(inline, headers={"Range": "bytes=1-2"})
+                self.assertEqual(response.status_code, 206)
+                self.assertEqual(response.content, b"ud")
+                self.assertTrue(response.headers["content-disposition"].startswith("inline"))
+                self.assertEqual(response.headers["cache-control"], "private, no-store")
+
+                response = client.get(attachment)
+                self.assertEqual(response.content, b"audio")
+                self.assertEqual(
+                    response.headers["content-disposition"],
+                    'attachment; filename="track.wav"',
+                )
+                tampered_disposition = inline.replace("disposition=inline", "disposition=attachment")
+                tampered_id = inline.replace(str(audio.id), str(uuid.uuid4()))
+                self.assertEqual(client.get(tampered_disposition).status_code, 403)
+                self.assertEqual(client.get(tampered_id).status_code, 403)
+
+                with patch("app.api.audio.time", SimpleNamespace(time=lambda: 10**12)):
+                    self.assertEqual(client.get(inline).status_code, 403)
+
+                storage.delete_object(audio.storage_url)
+                self.assertEqual(client.get(inline).status_code, 404)
+
+
 class AudioLibraryApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.user = User(id=uuid.uuid4(), email="listener@example.com")
@@ -289,12 +341,10 @@ class AudioLibraryApiTests(unittest.TestCase):
         self.assertEqual(response.analysis_status, "PENDING")
         self.assertIsNone(response.analysis)
 
-    @patch("app.api.audio.object_storage.create_presigned_get_url")
-    @patch("app.api.audio.object_storage.provider", "r2")
-    def test_access_url_is_created_only_for_owned_audio(
-        self, create_presigned_url
-    ) -> None:
+    @patch("app.api.audio.object_storage", spec=ObjectStorage)
+    def test_access_url_is_created_only_for_owned_audio(self, storage) -> None:
         audio = make_audio(self.user.id)
+        create_presigned_url = storage.create_presigned_get_url
         create_presigned_url.return_value = "https://signed.example/audio"
         response_headers = Response()
 
@@ -316,11 +366,8 @@ class AudioLibraryApiTests(unittest.TestCase):
             900,
         )
 
-    @patch("app.api.audio.object_storage.create_presigned_get_url")
-    @patch("app.api.audio.object_storage.provider", "r2")
-    def test_access_url_hides_audio_owned_by_another_user(
-        self, create_presigned_url
-    ) -> None:
+    @patch("app.api.audio.object_storage", spec=ObjectStorage)
+    def test_access_url_hides_audio_owned_by_another_user(self, storage) -> None:
         db = DetailDatabase(None)
 
         with self.assertRaises(HTTPException) as raised:
@@ -333,7 +380,7 @@ class AudioLibraryApiTests(unittest.TestCase):
             )
 
         self.assertEqual(raised.exception.status_code, 404)
-        create_presigned_url.assert_not_called()
+        storage.create_presigned_get_url.assert_not_called()
 
     def test_library_validates_pagination(self) -> None:
         with self.assertRaises(HTTPException) as raised:
@@ -380,14 +427,11 @@ class AudioLibraryApiTests(unittest.TestCase):
                     expected,
                 )
 
-    @patch(
-        "app.api.audio.object_storage.create_presigned_get_url",
-        side_effect=StorageError("private storage details"),
-    )
-    def test_access_url_storage_failure_is_sanitized(
-        self, create_presigned_url
-    ) -> None:
+    @patch("app.api.audio.object_storage", spec=ObjectStorage)
+    def test_access_url_storage_failure_is_sanitized(self, storage) -> None:
         audio = make_audio(self.user.id)
+        create_presigned_url = storage.create_presigned_get_url
+        create_presigned_url.side_effect = StorageError("private storage details")
 
         with self.assertRaises(HTTPException) as raised:
             get_audio_access_url(

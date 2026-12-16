@@ -339,7 +339,7 @@ def analyse_audio(
 
         try:
             object_storage.download_to_path(audio.storage_url, temp_path)
-        except StorageError:
+        except (StorageError, ValueError):
             logger.exception("Could not retrieve stored audio for %s", audio_id)
             analysis.status = "FAILED"
             analysis.error_message = "Could not retrieve the stored audio."

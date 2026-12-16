@@ -6,16 +6,16 @@ commands, and known gaps, see [AGENTS.md](./AGENTS.md).
 ## Run with Docker Compose
 
 Docker Compose builds and runs the React frontend, FastAPI backend, Celery
-worker, Redis, chord service, and Spleeter service. Audio objects are stored in
-Cloudflare R2; Supabase and R2 remain external services.
+worker, Redis, chord service, and Spleeter service. Audio objects use a shared
+Docker volume by default. Supabase remains an external service, and Cloudflare
+R2 is optional.
 
 1. Copy `.env.example` to `.env`.
 2. Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `DATABASE_URL` to values
    from your Supabase project. URL-encode special characters in the database
    password. The Supabase database must already have the current schema/migrations.
-3. Set all four `R2_*` values and configure R2 bucket CORS for the browser origin.
-   The backend requires R2 configuration at startup; it does not fall back to
-   local object storage.
+3. Leave all four `R2_*` settings blank for local storage, or set all four to use
+   a private R2 bucket and configure its CORS for the browser origin.
 4. Start the stack:
 
    ```sh
@@ -32,8 +32,9 @@ Open <http://localhost:5173>. The API is also available at
 
 The Supabase URL and publishable key are public frontend configuration, not
 secrets. Keep database passwords and R2 secret keys private; do not commit `.env`.
-`docker compose down` stops and removes the app containers; it does not delete
-database records or objects stored in R2.
+`docker compose down` preserves the `audio_data` volume. The `-v` option
+deletes that volume and its local media. See [audio object storage](./docs/object-storage.md)
+for setup and storage mode details.
 
 GitHub Actions validates the Compose configuration and builds the Compose images
 on pushes and pull requests. The validation uses `.env.example` placeholders and

@@ -1,14 +1,41 @@
 # Audio object storage
 
-The API owns object-store credentials and receives uploads from the authenticated
-frontend. It writes the audio object first, then saves an `audio_files` row whose
-`storage_url` is a stable `s3://bucket/key` reference. The bucket is private;
-never store an expiring signed URL in this field.
+The authenticated API writes the audio object first, then saves an `audio_files`
+row with a stable `storage_url`. R2 uses `s3://bucket/key`. Local storage uses
+`local:///key`. Expiring media URLs are generated on request.
+
+## Local development
+
+1. Copy the root `.env.example` to `.env` and set your development Supabase URL,
+   publishable key, and database URL.
+2. Leave `STORAGE_BACKEND=auto` and all four `R2_*` settings blank. Use a
+   development database for the local records.
+3. If this is a fresh development database, apply its schema from the repository
+   root with `docker compose run --rm --no-deps --build backend alembic upgrade head`.
+4. Run `docker compose up --build` from the repository root. FastAPI and
+   Celery share the `audio_data` volume for originals and generated stems.
+5. Open <http://localhost:5173>. Upload and analyze a track, then verify its
+   original download and stem playback on the detail page.
+
+`docker compose down` preserves the local files. `docker compose down -v`
+deletes the volume while Supabase retains its metadata rows.
+
+Outside Compose, set the same `LOCAL_STORAGE_DIR` for FastAPI and Celery. It
+defaults to `audio-data` relative to the process working directory. Set
+`LOCAL_MEDIA_BASE_URL` to the browser-facing FastAPI origin when running the
+frontend on a separate origin without a proxy. Leave it blank for the standard
+Compose proxy.
+
+The authenticated `GET /api/v1/audio/{audio_id}/access-url` checks ownership and
+returns a signed URL valid for 15 minutes. For local storage, the URL points to
+FastAPI, which verifies the signature and serves the file with byte-range support.
+The default signing key is generated per API process, so restarting the API
+invalidates outstanding local URLs. Set a strong backend-only
+`LOCAL_MEDIA_SIGNING_SECRET` if URLs must work across API processes or restarts.
 
 ## Cloudflare R2
 
-Cloudflare R2 is the only supported object store. Set all of these backend
-environment variables; the R2 bucket must already exist:
+Create a private bucket and set all four backend environment variables:
 
 ```env
 R2_ACCOUNT_ID=your-cloudflare-account-id
@@ -17,15 +44,15 @@ R2_SECRET_ACCESS_KEY=your-r2-secret-access-key
 R2_BUCKET_NAME=your-private-bucket
 ```
 
-The API builds the S3 endpoint from the account ID and fails during startup if
-any R2 setting is missing. Grant the API credentials only the bucket permissions
-it needs. Connection and upload failures are reported as errors; the API never
-falls back to local storage.
+All four values select R2 in `auto` mode. Partial configuration fails at startup
+and names the missing variables. Set `STORAGE_BACKEND=r2` to require all four
+even when every value is absent. R2 connection and authentication errors are
+reported as storage errors. Each deployment selects one provider. To read
+existing records, use the provider that stored their files.
 
 The authenticated `GET /api/v1/audio/{audio_id}/access-url` endpoint returns a
-15-minute presigned GET URL for `inline` playback or `attachment` download. It
-checks that the requested audio belongs to the current user before creating the
-URL. Keep the bucket private.
+15-minute R2 presigned GET URL for `inline` playback or `attachment` download.
+Configure bucket CORS to allow `GET` from the browser origin.
 
 The upload endpoint returns success only after both object upload and database
 metadata creation succeed. It streams request chunks through a bounded temporary

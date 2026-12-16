@@ -14,12 +14,12 @@ Supabase user, in newest-first order:
 The detail endpoint returns the latest saved analysis and does not trigger
 processing. It includes metadata for child stem files owned by the same user.
 An audio file without an analysis row is reported as `PENDING`.
-The access URL endpoint verifies ownership and creates a 15-minute presigned
-URL for inline access or attachment download from Cloudflare R2. Signed URLs
+The access URL endpoint verifies ownership and creates a 15-minute signed URL
+for inline access or attachment download from the active storage backend. Signed URLs
 are temporary and are not persisted in the database or browser storage.
 
 The transpose endpoint accepts `{"semitones": -6}` through
-`{"semitones": 6}`, downloads an owned original from R2, and streams a
+`{"semitones": 6}`, reads an owned original from storage, and streams a
 temporary WAV preview. It preserves the source sample rate and channels,
 rejects files larger than 50 MiB or longer than 10 minutes, and does not save
 the transformed audio to object storage or the database.
@@ -65,7 +65,7 @@ pagination. Selecting an item opens `/audio/{audio_id}`. The detail page fetches
 the record independently, so direct navigation and refresh work without
 navigation state or browser-persisted metadata.
 
-The detail page downloads each available stem from its short-lived signed R2
+The detail page downloads each available stem from its short-lived signed
 URL, decodes the files with Web Audio, and starts them in sync through separate
 gain controls. Stem levels default to 100%; the Stem mixer panel only adjusts
 each stem's volume and mute state. The original-track inline transport controls
@@ -75,5 +75,5 @@ The pitch-shift endpoint processes the original stored track and its preview
 plays independently of the stems. Playback speed is applied equally to every
 stem source so they remain synchronized, and changes the mix's pitch.
 
-The bucket CORS policy must allow the frontend origin to issue `GET` requests
-for signed stem URLs.
+When using R2, the bucket CORS policy must allow the frontend origin to issue
+`GET` requests for signed stem URLs.

@@ -1,14 +1,15 @@
 import io
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock
 from unittest.mock import patch
 
 from botocore.exceptions import ClientError
-from pydantic import ValidationError
 
 from app.core.config import Settings
-from app.core.storage import ObjectStorage, StorageError
+from app.core.storage import LocalStorage, ObjectStorage, StorageError, create_storage
 
 
 def make_settings(**overrides) -> Settings:
@@ -25,20 +26,79 @@ def make_settings(**overrides) -> Settings:
     return Settings(_env_file=None, **values)
 
 
+class LocalStorageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name) / "audio_data"
+        self.storage = LocalStorage(self.root)
+
+    def test_upload_can_be_read_and_deleted_by_another_instance(self) -> None:
+        key = "user/audio/track.wav"
+        storage_url = self.storage.upload_fileobj(io.BytesIO(b"audio"), key, "audio/wav")
+        self.assertEqual(storage_url, f"local:///{key}")
+        worker_storage = LocalStorage(self.root)
+        self.assertEqual(worker_storage.get_object_size(storage_url), 5)
+        download = Path(self.directory.name) / "track.wav"
+        worker_storage.download_to_path(storage_url, download)
+        self.assertEqual(download.read_bytes(), b"audio")
+        worker_storage.delete_object(storage_url)
+        self.storage.delete_object(storage_url)
+        with self.assertRaises(StorageError):
+            self.storage.get_object_size(storage_url)
+
+    def test_invalid_references_are_rejected(self) -> None:
+        for storage_url in (
+            "s3://bucket/track.wav",
+            "local://localhost/track.wav",
+            "local:////track.wav",
+            "local:///user/../track.wav",
+            "local:///user/%2e%2e/track.wav",
+            "local:///C:/track.wav",
+            "local:///user\\track.wav",
+        ):
+            with self.subTest(storage_url=storage_url), self.assertRaises(StorageError):
+                self.storage.path_for(storage_url)
+
+    def test_failed_upload_cleans_up_and_preserves_existing_file(self) -> None:
+        key = "user/audio/track.wav"
+        original = self.storage.upload_fileobj(io.BytesIO(b"old"), key, "audio/wav")
+
+        def interrupt_copy(_source, destination, _chunk_size):
+            destination.write(b"partial")
+            raise OSError("write interrupted")
+
+        with patch("app.core.storage.shutil.copyfileobj", side_effect=interrupt_copy):
+            with self.assertLogs("app.core.storage", level="ERROR"):
+                with self.assertRaises(StorageError):
+                    self.storage.upload_fileobj(io.BytesIO(b"new"), key, "audio/wav")
+
+        self.assertEqual(self.storage.path_for(original).read_bytes(), b"old")
+        self.assertEqual(
+            [path for path in self.root.rglob("*") if path.is_file()],
+            [self.root / key],
+        )
+
+
 class ObjectStorageTests(unittest.TestCase):
-    def test_settings_require_r2_credentials(self) -> None:
+    @patch("app.core.storage.boto3.client")
+    def test_no_r2_credentials_selects_local_storage(self, client_factory) -> None:
         with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaises(ValidationError):
-                Settings(
-                    _env_file=None,
-                    database_url="postgresql+psycopg://user:password@localhost/database",
-                    supabase_url="https://example.supabase.co",
-                    supabase_publishable_key="test-key",
-                )
+            config = Settings(
+                _env_file=None,
+                database_url="postgresql+psycopg://user:password@localhost/database",
+                supabase_url="https://example.supabase.co",
+                supabase_publishable_key="test-key",
+            )
+            self.assertIsInstance(create_storage(config), LocalStorage)
+            client_factory.assert_not_called()
+
+            with self.assertRaisesRegex(ValueError, "R2_ACCOUNT_ID"):
+                create_storage(config.model_copy(update={"storage_backend": "r2"}))
 
     @patch("app.core.storage.boto3.client")
     def test_uses_r2_when_all_r2_settings_are_present(self, client_factory) -> None:
-        storage = ObjectStorage(
+        storage = create_storage(
             make_settings(
                 r2_account_id="account",
                 r2_access_key_id="access",
@@ -56,7 +116,7 @@ class ObjectStorageTests(unittest.TestCase):
 
     def test_requires_all_r2_settings(self) -> None:
         with self.assertRaisesRegex(ValueError, "All Cloudflare R2 settings"):
-            ObjectStorage(
+            create_storage(
                 make_settings(
                     r2_account_id="",
                 )

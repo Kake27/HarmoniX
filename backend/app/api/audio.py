@@ -1,16 +1,22 @@
+import hmac
 import logging
 import mimetypes
+import secrets
 import shutil
+import stat
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import Annotated, AsyncIterator, Literal
+from urllib.parse import urlencode
 
 from fastapi import (
     APIRouter,
     Depends,
     File,
     HTTPException,
+    Query,
     Response,
     UploadFile,
     status,
@@ -19,12 +25,13 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import StreamingResponse
+from starlette.responses import FileResponse, StreamingResponse
 
 from app.api.deps import get_db
 from app.core.audio_metadata import extract_audio_metadata
 from app.core.auth import get_current_user
-from app.core.storage import StorageError, object_storage
+from app.core.config import settings
+from app.core.storage import LocalStorage, StorageError, object_storage
 from app.models.audio_analysis import AudioAnalysis
 from app.models.audio_data import AudioFileData
 from app.models.user import User
@@ -45,6 +52,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/audio", tags=["Audio"])
 MAX_LIBRARY_LIMIT = 100
 PRESIGNED_URL_TTL_SECONDS = 900
+LOCAL_MEDIA_SECRET = (
+    settings.local_media_signing_secret.get_secret_value().encode()
+    if settings.local_media_signing_secret
+    else secrets.token_bytes(32)
+)
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_TRANSPOSE_DURATION_SECONDS = 10 * 60
@@ -451,6 +463,11 @@ async def transpose_audio(
             _cleanup_transpose_directory(temporary_directory)
 
 
+def _sign_local_media(audio_id: uuid.UUID, disposition: str, expires: int) -> str:
+    message = f"{audio_id}:{disposition}:{expires}".encode()
+    return hmac.digest(LOCAL_MEDIA_SECRET, message, "sha256").hex()
+
+
 @router.get(
     "/{audio_id}/access-url",
     response_model=AudioAccessUrlResponse,
@@ -478,12 +495,23 @@ def get_audio_access_url(
         )
 
     try:
-        url = object_storage.create_presigned_get_url(
-            audio.storage_url,
-            audio.original_filename,
-            disposition,
-            PRESIGNED_URL_TTL_SECONDS,
-        )
+        if isinstance(object_storage, LocalStorage):
+            object_storage.path_for(audio.storage_url)
+            expires = int(time.time()) + PRESIGNED_URL_TTL_SECONDS
+            query = urlencode({
+                "disposition": disposition,
+                "expires": expires,
+                "signature": _sign_local_media(audio.id, disposition, expires),
+            })
+            base = str(settings.local_media_base_url or "").rstrip("/")
+            url = f"{base}/api/v1/audio/{audio.id}/content?{query}"
+        else:
+            url = object_storage.create_presigned_get_url(
+                audio.storage_url,
+                audio.original_filename,
+                disposition,
+                PRESIGNED_URL_TTL_SECONDS,
+            )
     except (StorageError, ValueError) as exc:
         logger.exception("Could not create access URL for audio %s", audio_id)
         raise HTTPException(
@@ -495,6 +523,55 @@ def get_audio_access_url(
     return AudioAccessUrlResponse(
         url=url,
         expires_in=PRESIGNED_URL_TTL_SECONDS,
+    )
+
+
+@router.get("/{audio_id}/content", include_in_schema=False)
+def get_local_audio_content(
+    audio_id: uuid.UUID,
+    db: Annotated[Session, Depends(get_db, scope="function")],
+    disposition: Literal["inline", "attachment"],
+    expires: int,
+    signature: Annotated[str, Query(pattern=r"^[a-f0-9]{64}$")],
+) -> FileResponse:
+    if not isinstance(object_storage, LocalStorage):
+        raise HTTPException(status_code=404, detail="Audio file not found.")
+    if expires <= int(time.time()) or not hmac.compare_digest(
+        signature, _sign_local_media(audio_id, disposition, expires)
+    ):
+        raise HTTPException(
+            status_code=403, detail="Invalid or expired audio access URL."
+        )
+
+    audio = db.query(AudioFileData).filter(AudioFileData.id == audio_id).first()
+    if audio is None:
+        raise HTTPException(status_code=404, detail="Audio file not found.")
+
+    try:
+        path = object_storage.path_for(audio.storage_url)
+        file_stat = path.stat()
+    except (StorageError, FileNotFoundError, NotADirectoryError) as exc:
+        raise HTTPException(status_code=404, detail="Audio file not found.") from exc
+    except OSError as exc:
+        logger.exception("Could not read local audio %s", audio_id)
+        raise HTTPException(
+            status_code=502, detail="Could not retrieve the stored audio."
+        ) from exc
+    if not stat.S_ISREG(file_stat.st_mode):
+        raise HTTPException(status_code=404, detail="Audio file not found.")
+
+    media_type = mimetypes.guess_type(audio.original_filename)[0]
+    return FileResponse(
+        path,
+        stat_result=file_stat,
+        media_type=media_type or "application/octet-stream",
+        filename=audio.original_filename,
+        content_disposition_type=disposition,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

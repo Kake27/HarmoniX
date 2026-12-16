@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import BinaryIO
+import shutil
+import tempfile
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import quote, urlsplit
 
 import boto3
@@ -14,6 +16,13 @@ from boto3.exceptions import S3UploadFailedError
 from app.core.config import Settings, settings
 
 logger = logging.getLogger(__name__)
+R2_SETTINGS = (
+    "r2_account_id",
+    "r2_access_key_id",
+    "r2_secret_access_key",
+    "r2_bucket_name",
+)
+COPY_CHUNK_SIZE = 1024 * 1024
 
 
 class StorageError(RuntimeError):
@@ -22,14 +31,13 @@ class StorageError(RuntimeError):
 
 class ObjectStorage:
     def __init__(self, config: Settings = settings) -> None:
-        r2_values = (
-            config.r2_account_id,
-            config.r2_access_key_id,
-            config.r2_secret_access_key,
-            config.r2_bucket_name,
-        )
-        if not all(r2_values):
-            raise ValueError("All Cloudflare R2 settings are required.")
+        missing = [
+            name.upper() for name in R2_SETTINGS if not getattr(config, name).strip()
+        ]
+        if missing:
+            raise ValueError(
+                f"All Cloudflare R2 settings are required. Missing: {', '.join(missing)}."
+            )
 
         self.provider = "r2"
         self.bucket = config.r2_bucket_name
@@ -143,4 +151,91 @@ class ObjectStorage:
         return parsed.netloc, key
 
 
-object_storage = ObjectStorage()
+class LocalStorage:
+    provider = "local"
+
+    def __init__(self, root: Path) -> None:
+        self.root = root.resolve()
+
+    def path_for(self, storage_url: str) -> Path:
+        prefix = "local:///"
+        if not storage_url.startswith(prefix):
+            raise StorageError("The audio reference is not available in local storage.")
+
+        parts = storage_url[len(prefix):].split("/")
+        if any(
+            part in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9_.-]+", part)
+            for part in parts
+        ):
+            raise StorageError("Invalid local storage reference.")
+
+        try:
+            path = self.root.joinpath(*parts).resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise StorageError("Could not resolve the stored audio.") from exc
+        if not path.is_relative_to(self.root) or path == self.root:
+            raise StorageError("Invalid local storage reference.")
+        return path
+
+    def upload_fileobj(self, fileobj: BinaryIO, key: str, content_type: str) -> str:
+        storage_url = f"local:///{key}"
+        path = self.path_for(storage_url)
+        temp_path: Path | None = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as destination:
+                temp_path = Path(destination.name)
+                shutil.copyfileobj(fileobj, destination, COPY_CHUNK_SIZE)
+            temp_path.replace(path)
+            temp_path = None
+        except OSError as exc:
+            logger.exception("Local audio upload failed")
+            raise StorageError("Could not store the uploaded audio.") from exc
+        finally:
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    logger.exception("Could not remove temporary audio upload")
+        return storage_url
+
+    def download_fileobj(self, storage_url: str, fileobj: BinaryIO) -> None:
+        path = self.path_for(storage_url)
+        try:
+            with path.open("rb") as source:
+                shutil.copyfileobj(source, fileobj, COPY_CHUNK_SIZE)
+        except OSError as exc:
+            logger.exception("Local audio download failed")
+            raise StorageError("Could not retrieve the stored audio.") from exc
+
+    def download_to_path(self, storage_url: str, path: Path) -> None:
+        try:
+            with path.open("wb") as destination:
+                self.download_fileobj(storage_url, destination)
+        except OSError as exc:
+            raise StorageError("Could not retrieve the stored audio.") from exc
+
+    def get_object_size(self, storage_url: str) -> int:
+        path = self.path_for(storage_url)
+        try:
+            return path.stat().st_size
+        except OSError as exc:
+            raise StorageError("Could not retrieve the stored audio.") from exc
+
+    def delete_object(self, storage_url: str) -> None:
+        path = self.path_for(storage_url)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            raise StorageError("Could not remove the stored audio.") from exc
+
+
+def create_storage(config: Settings) -> ObjectStorage | LocalStorage:
+    if config.storage_backend == "r2" or any(
+        getattr(config, name).strip() for name in R2_SETTINGS
+    ):
+        return ObjectStorage(config)
+    return LocalStorage(config.local_storage_dir)
+
+
+object_storage = create_storage(settings)
