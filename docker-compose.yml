@@ -5,7 +5,7 @@ services:
       dockerfile: Dockerfile
       target: api
     environment:
-      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in the root .env file}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://harmonix:${POSTGRES_PASSWORD:-harmonix-local}@db:5432/harmonix}
       SUPABASE_URL: ${SUPABASE_URL:?Set SUPABASE_URL in the root .env file}
       SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:?Set SUPABASE_PUBLISHABLE_KEY in the root .env file}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
@@ -25,6 +25,8 @@ services:
     volumes:
       - audio_data:/home/harmonix/audio_data
     depends_on:
+      db:
+        condition: service_healthy
       redis:
         condition: service_healthy
     restart: unless-stopped
@@ -46,7 +48,7 @@ services:
       target: worker
     command: ["celery", "-A", "app.core.celery_app.app", "worker", "--loglevel=info"]
     environment:
-      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in the root .env file}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://harmonix:${POSTGRES_PASSWORD:-harmonix-local}@db:5432/harmonix}
       SUPABASE_URL: ${SUPABASE_URL:?Set SUPABASE_URL in the root .env file}
       SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:?Set SUPABASE_PUBLISHABLE_KEY in the root .env file}
       STORAGE_BACKEND: ${STORAGE_BACKEND:-auto}
@@ -61,6 +63,8 @@ services:
     volumes:
       - audio_data:/home/harmonix/audio_data
     depends_on:
+      db:
+        condition: service_healthy
       redis:
         condition: service_healthy
       chord_service:
@@ -152,8 +156,35 @@ services:
       retries: 3
       start_period: 30s
 
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: harmonix
+      POSTGRES_USER: harmonix
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-harmonix-local}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  adminer:
+    image: adminer
+    profiles: ["tools"]
+    environment:
+      ADMINER_DEFAULT_SERVER: db
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   audio_data:
+  postgres_data:
   redis_data:
   spleeter_models:
 

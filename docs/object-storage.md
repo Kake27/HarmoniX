@@ -6,19 +6,20 @@ row with a stable `storage_url`. R2 uses `s3://bucket/key`. Local storage uses
 
 ## Local development
 
-1. Copy the root `.env.example` to `.env` and set your development Supabase URL,
-   publishable key, and database URL.
+1. Copy the root `.env.example` to `.env` and set your Supabase Auth URL and
+   publishable key. Leave `DATABASE_URL` blank for the bundled Postgres database.
 2. Leave `STORAGE_BACKEND=auto` and all four `R2_*` settings blank. Use a
    development database for the local records.
-3. If this is a fresh development database, apply its schema from the repository
-   root with `docker compose run --rm --no-deps --build backend alembic upgrade head`.
+3. For a fresh bundled database, run `docker compose up -d --wait db`. Apply the
+   schema with `docker compose run --rm --no-deps --build backend alembic upgrade head`.
 4. Run `docker compose up --build` from the repository root. FastAPI and
    Celery share the `audio_data` volume for originals and generated stems.
 5. Open <http://localhost:5173>. Upload and analyze a track, then verify its
    original download and stem playback on the detail page.
 
-`docker compose down` preserves the local files. `docker compose down -v`
-deletes the volume while Supabase retains its metadata rows.
+`docker compose down` preserves the local files and local database.
+`docker compose down -v` deletes both Docker volumes. Metadata in an external
+database stays there.
 
 Outside Compose, set the same `LOCAL_STORAGE_DIR` for FastAPI and Celery. It
 defaults to `audio-data` relative to the process working directory. Set

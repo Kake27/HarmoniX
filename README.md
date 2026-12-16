@@ -6,17 +6,25 @@ commands, and known gaps, see [AGENTS.md](./AGENTS.md).
 ## Run with Docker Compose
 
 Docker Compose builds and runs the React frontend, FastAPI backend, Celery
-worker, Redis, chord service, and Spleeter service. Audio objects use a shared
-Docker volume by default. Supabase remains an external service, and Cloudflare
-R2 is optional.
+worker, PostgreSQL, Redis, chord service, and Spleeter service. Local audio and
+database files use separate Docker volumes. Supabase Auth remains external, and
+Cloudflare R2 is optional.
 
 1. Copy `.env.example` to `.env`.
-2. Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `DATABASE_URL` to values
-   from your Supabase project. URL-encode special characters in the database
-   password. The Supabase database must already have the current schema/migrations.
+2. Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` to your Supabase Auth
+   project values. Leave `DATABASE_URL` blank to use the bundled Postgres
+   database, or set it to an existing external database URL with a URL-encoded
+   password.
 3. Leave all four `R2_*` settings blank for local storage, or set all four to use
    a private R2 bucket and configure its CORS for the browser origin.
-4. Start the stack:
+4. For a fresh bundled database, start Postgres and apply the app migrations:
+
+   ```sh
+   docker compose up -d --wait db
+   docker compose run --rm --no-deps --build backend alembic upgrade head
+   ```
+
+5. Start the stack:
 
    ```sh
    docker compose up --build
@@ -32,9 +40,13 @@ Open <http://localhost:5173>. The API is also available at
 
 The Supabase URL and publishable key are public frontend configuration, not
 secrets. Keep database passwords and R2 secret keys private; do not commit `.env`.
-`docker compose down` preserves the `audio_data` volume. The `-v` option
-deletes that volume and its local media. See [audio object storage](./docs/object-storage.md)
+`docker compose down` preserves the `audio_data` and `postgres_data` volumes.
+The `-v` option deletes those volumes and their data. See [audio object storage](./docs/object-storage.md)
 for setup and storage mode details.
+
+To inspect local Postgres in a browser, run `docker compose --profile tools up -d adminer`
+and open <http://localhost:8080>. Use `db` as the server and `harmonix` as the user
+and database. The default local password is `harmonix-local`.
 
 GitHub Actions validates the Compose configuration and builds the Compose images
 on pushes and pull requests. The validation uses `.env.example` placeholders and
