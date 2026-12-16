@@ -1,6 +1,6 @@
 from logging.config import fileConfig
 
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import engine_from_config, pool, text
 
 from alembic import context
 
@@ -78,6 +78,8 @@ def run_migrations_online() -> None:
         )
 
         with context.begin_transaction():
+            # Serialize HarmoniX schema upgrades when deployments share a database.
+            connection.execute(text("SELECT pg_advisory_xact_lock(734214901)"))
             context.run_migrations()
 
 

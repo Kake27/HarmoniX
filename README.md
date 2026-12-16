@@ -17,18 +17,25 @@ Cloudflare R2 is optional.
    password.
 3. Leave all four `R2_*` settings blank for local storage, or set all four to use
    a private R2 bucket and configure its CORS for the browser origin.
-4. For a fresh bundled database, start Postgres and apply the app migrations:
-
-   ```sh
-   docker compose up -d --wait db
-   docker compose run --rm --no-deps --build backend alembic upgrade head
-   ```
-
-5. Start the stack:
+4. Start the stack:
 
    ```sh
    docker compose up --build
    ```
+
+Compose runs `alembic upgrade head` for the bundled database before starting
+FastAPI and Celery. For a Supabase or other external `DATABASE_URL`, set
+`DATABASE_MIGRATIONS=auto` to apply migrations on startup. Leave it blank or set
+it to `manual` to manage that database yourself:
+
+```sh
+docker compose run --rm --no-deps --build backend alembic upgrade head
+```
+
+Use a PostgreSQL connection URL with schema migration permissions. If the app
+tables were created outside Alembic, compare the schema with the revisions
+before enabling automatic migrations. Check startup errors with
+`docker compose logs migrate`.
 
 The Spleeter service downloads its 4-stem model on first startup into the
 persistent `spleeter_models` volume. Later starts reuse the cached weights.

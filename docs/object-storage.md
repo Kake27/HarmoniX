@@ -10,11 +10,10 @@ row with a stable `storage_url`. R2 uses `s3://bucket/key`. Local storage uses
    publishable key. Leave `DATABASE_URL` blank for the bundled Postgres database.
 2. Leave `STORAGE_BACKEND=auto` and all four `R2_*` settings blank. Use a
    development database for the local records.
-3. For a fresh bundled database, run `docker compose up -d --wait db`. Apply the
-   schema with `docker compose run --rm --no-deps --build backend alembic upgrade head`.
-4. Run `docker compose up --build` from the repository root. FastAPI and
-   Celery share the `audio_data` volume for originals and generated stems.
-5. Open <http://localhost:5173>. Upload and analyze a track, then verify its
+3. Run `docker compose up --build` from the repository root. Compose applies
+   pending Alembic migrations to the bundled Postgres database before FastAPI
+   and Celery start. They share the `audio_data` volume for originals and stems.
+4. Open <http://localhost:5173>. Upload and analyze a track, then verify its
    original download and stem playback on the detail page.
 
 `docker compose down` preserves the local files and local database.
