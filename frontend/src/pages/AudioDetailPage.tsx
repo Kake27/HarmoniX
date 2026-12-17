@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, AudioLines, Download, LoaderCircle, Trash2 } from "lucide-react";
 
 import { AppFooter } from "../components/AppFooter";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { AnalysisRail } from "../components/audio/AnalysisRail";
 import { AnalysisStatusIndicator } from "../components/audio/AnalysisStatusIndicator";
 import { AudioDetailHeader } from "../components/audio/AudioDetailHeader";
@@ -42,6 +43,7 @@ export default function AudioDetailPage() {
   const [analysisError, setAnalysisError] = useState("");
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
   const [semitones, setSemitones] = useState(0);
@@ -224,12 +226,18 @@ export default function AudioDetailPage() {
     link.click();
   }
 
+  function handleRequestDelete() {
+    if (!audioId || isDeleting) return;
+    setDeleteError("");
+    setIsDeleteDialogOpen(true);
+  }
+
+  function handleCancelDelete() {
+    if (!isDeleting) setIsDeleteDialogOpen(false);
+  }
+
   async function handleDelete() {
     if (!audioId || isDeleting) return;
-    const confirmed = window.confirm(
-      "Delete this audio file and all tracks derived from it? This also permanently deletes their stored audio and analysis data.",
-    );
-    if (!confirmed) return;
 
     setIsDeleting(true);
     setDeleteError("");
@@ -242,13 +250,14 @@ export default function AudioDetailPage() {
         navigate("/login", { replace: true });
         return;
       }
+      setIsDeleteDialogOpen(false);
       setDeleteError(
         requestError instanceof Error
           ? requestError.message
           : "Could not delete this audio file.",
       );
     } finally {
-      setIsDeleting(false);
+      if (isMountedRef.current) setIsDeleting(false);
     }
   }
 
@@ -407,16 +416,13 @@ export default function AudioDetailPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleDelete()}
+                    onClick={handleRequestDelete}
                     disabled={isDeleting || isAnalyzing}
+                    aria-haspopup="dialog"
                     className={`inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-lg border border-danger/30 bg-danger/10 px-5 text-[13px] font-semibold text-danger transition-colors hover:border-danger/50 hover:bg-danger/15 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none ${FOCUS_RING}`}
                   >
-                    {isDeleting ? (
-                      <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    )}
-                    {isDeleting ? "Deleting..." : "Delete audio"}
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    Delete audio
                   </button>
                 </div>
               </div>
@@ -570,6 +576,22 @@ export default function AudioDetailPage() {
                 </audio>
               )}
             </section>
+
+            <ConfirmDialog
+              isOpen={isDeleteDialogOpen}
+              title="Delete audio?"
+              description={
+                <>
+                  <span className="text-ink">“{visibleAudio.original_filename}”</span> and the tracks
+                  derived from it will be permanently deleted from your library. This can’t be undone.
+                </>
+              }
+              confirmLabel="Delete audio"
+              pendingLabel="Deleting..."
+              isPending={isDeleting}
+              onConfirm={() => void handleDelete()}
+              onCancel={handleCancelDelete}
+            />
           </div>
         )}
       </main>

@@ -40,9 +40,36 @@ button {
   --color-accent-ink: #0a0e11;
   --color-danger: #ff9b9b;
   --color-warn: #f2c46d;
+  --color-danger-solid: #6e2b31;
+  --color-danger-solid-hover: #80333a;
+  --color-danger-solid-line: #a5474f;
+
+  --shadow-dialog: 0 24px 60px -12px rgb(0 0 0 / 0.55), 0 8px 20px -8px rgb(0 0 0 / 0.4);
 
   --animate-bar-in: bar-in 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) both;
   --animate-chord-in: chord-in 0.25s ease-out both;
+  --animate-overlay-in: overlay-in 0.18s ease-out both;
+  --animate-dialog-in: dialog-in 0.22s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+
+  @keyframes overlay-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes dialog-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px) scale(0.98);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
 
   @keyframes chord-in {
     from {

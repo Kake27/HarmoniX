@@ -380,25 +380,34 @@ describe("AudioDetailPage playback rate", () => {
     expect(clicks[0].href).toBe("blob:mock-audio-preview");
   });
 
-  it("does not delete audio when confirmation is cancelled and navigates after success", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  it("does not delete audio when the dialog is cancelled and navigates after confirming", async () => {
     renderAudioDetail();
     await screen.findByText("track.wav");
 
     fireEvent.click(screen.getByRole("button", { name: "Delete audio" }));
-    expect(confirm).toHaveBeenCalledOnce();
+    const dialog = screen.getByRole("alertdialog", { name: "Delete audio?" });
+    expect(dialog).toHaveTextContent("“track.wav”");
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(mockedApi.deleteAudio).not.toHaveBeenCalled();
 
-    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Delete audio" }));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
     mockedApi.deleteAudio.mockResolvedValue(undefined);
     fireEvent.click(screen.getByRole("button", { name: "Delete audio" }));
+    fireEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete audio" }),
+    );
 
     expect(await screen.findByText("Library destination")).toBeInTheDocument();
     expect(mockedApi.deleteAudio).toHaveBeenCalledWith("track-123");
   });
 
   it("shows a delete error and retries the delete action", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     mockedApi.deleteAudio
       .mockRejectedValueOnce(new Error("storage cleanup failed"))
       .mockResolvedValueOnce(undefined);
@@ -406,6 +415,9 @@ describe("AudioDetailPage playback rate", () => {
     await screen.findByText("track.wav");
 
     fireEvent.click(screen.getByRole("button", { name: "Delete audio" }));
+    fireEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete audio" }),
+    );
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "storage cleanup failed",
     );

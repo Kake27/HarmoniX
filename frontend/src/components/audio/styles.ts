@@ -13,6 +13,8 @@ export const SECONDARY_BUTTON = `inline-flex items-center justify-center gap-2 r
 
 export const PRIMARY_BUTTON = `inline-flex items-center justify-center gap-2 rounded-lg bg-accent font-semibold text-accent-ink transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_RING}`;
 
+export const DANGER_SOLID_BUTTON = `inline-flex items-center justify-center gap-2 rounded-lg border border-danger-solid-line bg-danger-solid text-ink transition-colors hover:bg-danger-solid-hover disabled:cursor-not-allowed disabled:opacity-60 ${FOCUS_RING}`;
+
 export const TEXT_BUTTON = `rounded-sm text-[11px] text-muted transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-muted ${FOCUS_RING}`;
 
 export const ALERT_BOX =
