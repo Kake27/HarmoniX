@@ -256,4 +256,58 @@ describe("useStemMixer", () => {
     await waitFor(() => expect(result.current.status).toBe("error"));
     expect(result.current.error).toContain("does not support Web Audio");
   });
+
+  it("wires post-mix pitch compensation worklet and updates pitchFactor inversely with tempo", async () => {
+    const originalWorkletNode = window.AudioWorkletNode;
+    const workletNodes: Array<{
+      parameters: Map<string, FakeAudioParam>;
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    class FakeWorkletAudioContext extends FakeAudioContext {
+      audioWorklet = {
+        addModule: vi.fn(async () => undefined),
+      };
+    }
+
+    class FakeAudioWorkletNode {
+      parameters = new Map<string, FakeAudioParam>([["pitchFactor", new FakeAudioParam()]]);
+      connect = vi.fn();
+      disconnect = vi.fn();
+
+      constructor() {
+        workletNodes.push(this);
+      }
+    }
+
+    Object.defineProperty(window, "AudioContext", {
+      configurable: true,
+      value: FakeWorkletAudioContext,
+    });
+    Object.defineProperty(window, "AudioWorkletNode", {
+      configurable: true,
+      value: FakeAudioWorkletNode,
+    });
+
+    try {
+      const { result } = renderHook(() => useStemMixer("track-id", stems));
+      await waitFor(() => expect(result.current.status).toBe("ready"));
+
+      expect(workletNodes).toHaveLength(1);
+      const pitchParam = workletNodes[0].parameters.get("pitchFactor")!;
+      expect(pitchParam.setValueAtTime).toHaveBeenCalledWith(1, 0);
+
+      act(() => result.current.setPlaybackRate(1.25));
+      expect(pitchParam.setValueAtTime).toHaveBeenLastCalledWith(0.8, 0);
+
+      act(() => result.current.setPlaybackRate(0.5));
+      expect(pitchParam.setValueAtTime).toHaveBeenLastCalledWith(2, 0);
+    } finally {
+      Object.defineProperty(window, "AudioWorkletNode", {
+        configurable: true,
+        value: originalWorkletNode,
+      });
+    }
+  });
 });

@@ -76,6 +76,7 @@ export function useStemMixer(audioId: string, stems: AudioStem[]): UseStemMixerR
   const buffersRef = useRef(new Map<string, AudioBuffer>());
   const gainsRef = useRef(new Map<string, GainNode>());
   const masterGainRef = useRef<GainNode | null>(null);
+  const pitchCompensatorRef = useRef<AudioWorkletNode | null>(null);
   const sourcesRef = useRef(new Map<string, AudioBufferSourceNode>());
   const generationRef = useRef(0);
   const offsetRef = useRef(0);
@@ -188,7 +189,15 @@ export function useStemMixer(audioId: string, stems: AudioStem[]): UseStemMixerR
       void context.close();
     };
 
-    void Promise.all(
+    const pitchWorkletPromise =
+      typeof AudioWorkletNode !== "undefined" && context.audioWorklet
+        ? context.audioWorklet
+            .addModule(`${import.meta.env.BASE_URL}pitch-compensator-worklet.js`)
+            .then(() => true)
+            .catch(() => false)
+        : Promise.resolve(false);
+
+    const stemsPromise = Promise.all(
       currentStems.map(async (stem) => {
         const access = await api.getAudioAccessUrl(stem.id, "inline");
         if (cancelled) return null;
@@ -202,8 +211,10 @@ export function useStemMixer(audioId: string, stems: AudioStem[]): UseStemMixerR
         const buffer = await context.decodeAudioData(encodedAudio);
         return { stem, buffer };
       }),
-    )
-      .then((loadedStems) => {
+    );
+
+    void Promise.all([stemsPromise, pitchWorkletPromise])
+      .then(([loadedStems, hasPitchWorklet]) => {
         if (cancelled) return;
 
         const validStems = loadedStems.filter(
@@ -215,7 +226,30 @@ export function useStemMixer(audioId: string, stems: AudioStem[]): UseStemMixerR
 
         const mixerGain = context.createGain();
         mixerGain.gain.value = mutedRef.current ? 0 : volumeRef.current;
-        mixerGain.connect(context.destination);
+
+        if (hasPitchWorklet) {
+          try {
+            const pitchNode = new AudioWorkletNode(context, "pitch-compensator-processor", {
+              numberOfInputs: 1,
+              numberOfOutputs: 1,
+              outputChannelCount: [2],
+            });
+            const pitchParam = pitchNode.parameters.get("pitchFactor");
+            if (pitchParam) {
+              pitchParam.setValueAtTime(1 / playbackRateRef.current, context.currentTime);
+            }
+            mixerGain.connect(pitchNode);
+            pitchNode.connect(context.destination);
+            pitchCompensatorRef.current = pitchNode;
+          } catch {
+            pitchCompensatorRef.current = null;
+            mixerGain.connect(context.destination);
+          }
+        } else {
+          pitchCompensatorRef.current = null;
+          mixerGain.connect(context.destination);
+        }
+
         masterGainRef.current = mixerGain;
 
         for (const { stem, buffer } of validStems) {
@@ -246,6 +280,8 @@ export function useStemMixer(audioId: string, stems: AudioStem[]): UseStemMixerR
         stopSources();
         bufferMap.clear();
         gainMap.clear();
+        pitchCompensatorRef.current?.disconnect();
+        pitchCompensatorRef.current = null;
         masterGainRef.current = null;
         if (contextRef.current === context) contextRef.current = null;
         closeContext();
@@ -266,6 +302,8 @@ export function useStemMixer(audioId: string, stems: AudioStem[]): UseStemMixerR
       stopSources();
       bufferMap.clear();
       gainMap.clear();
+      pitchCompensatorRef.current?.disconnect();
+      pitchCompensatorRef.current = null;
       masterGainRef.current = null;
       if (contextRef.current === context) contextRef.current = null;
       closeContext();
@@ -419,11 +457,17 @@ export function useStemMixer(audioId: string, stems: AudioStem[]): UseStemMixerR
   const setPlaybackRate = useCallback((rate: number) => {
     const nextRate = clamp(rate, MIN_PLAYBACK_RATE, MAX_PLAYBACK_RATE);
     const context = contextRef.current;
-    if (playingRef.current && context) {
-      offsetRef.current = getCurrentPosition();
-      startedAtRef.current = context.currentTime;
-      for (const source of sourcesRef.current.values()) {
-        source.playbackRate.setValueAtTime(nextRate, context.currentTime);
+    if (context) {
+      const pitchParam = pitchCompensatorRef.current?.parameters.get("pitchFactor");
+      if (pitchParam) {
+        pitchParam.setValueAtTime(1 / nextRate, context.currentTime);
+      }
+      if (playingRef.current) {
+        offsetRef.current = getCurrentPosition();
+        startedAtRef.current = context.currentTime;
+        for (const source of sourcesRef.current.values()) {
+          source.playbackRate.setValueAtTime(nextRate, context.currentTime);
+        }
       }
     }
     playbackRateRef.current = nextRate;
