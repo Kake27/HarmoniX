@@ -1,0 +1,12 @@
+.git
+__pycache__
+*.pyc
+.venv
+pretrained_models/
+output_stems/
+*.ipynb
+.pytest_cache
+data/
+tests/
+*.wav
+*.mp3
