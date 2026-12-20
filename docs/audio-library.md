@@ -32,8 +32,10 @@ stem separation creates child `audio_files` records linked by
 the worker runs only the stem separator, preserves existing analyzer results,
 and skips separation if successful stem results and child records already
 exist. The general analysis and retry actions continue to run the full pipeline.
-The Spleeter service writes each stem as 24-bit PCM FLAC for compatibility
-with common audio decoders.
+The Demucs service writes each stem as 24-bit
+PCM FLAC for compatibility with common audio decoders. New results record the
+actual separator model; existing saved results are not relabeled or regenerated
+automatically.
 
 Deleting an audio file requires an authenticated owner. The endpoint removes
 the selected file and its recursively derived tracks owned by the same user,

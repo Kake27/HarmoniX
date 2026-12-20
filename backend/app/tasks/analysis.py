@@ -211,7 +211,7 @@ def _separate_streams_via_service(
             {
                 "status": "success",
                 "data": {
-                    "model": "spleeter:4stems",
+                    "model": response.headers.get("X-Harmonix-Stem-Model") or "demucs:htdemucs",
                     "stems": [
                         {"name": item["name"], "audio_id": str(item["id"])}
                         for item in uploaded_stems

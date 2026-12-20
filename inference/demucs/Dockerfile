@@ -1,5 +1,7 @@
 FROM python:3.11-slim
 
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HF_HOME=/app/pretrained_models/huggingface \
@@ -21,7 +23,7 @@ RUN python -m pip install --no-cache-dir --upgrade pip
 
 RUN python -m pip install --no-cache-dir \
     torch==2.16.0 \
-    --index-url https://download.pytorch.org/whl/cpu
+    --index-url "${TORCH_INDEX_URL}"
 
 RUN python -m pip install --no-cache-dir \
     -r requirements.txt

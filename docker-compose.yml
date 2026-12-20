@@ -141,23 +141,27 @@ services:
 
   stream_separation_service:
     build:
-      context: ./inference/spleeter
+      context: ./inference/demucs
       dockerfile: Dockerfile
+    environment:
+      DEMUCS_DEVICE: cpu
+      DEMUCS_SEGMENT_SECONDS: ${DEMUCS_SEGMENT_SECONDS:-}
+      DEMUCS_JOBS: ${DEMUCS_JOBS:-0}
     ports:
       - "127.0.0.1:8002:8002"
     volumes:
-      - spleeter_models:/app/pretrained_models
+      - demucs_models:/app/pretrained_models
     restart: unless-stopped
     healthcheck:
       test:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/spleeter_health', timeout=3)"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/stem_separation_health', timeout=3)"
       interval: 15s
       timeout: 5s
       retries: 3
-      start_period: 30s
+      start_period: 180s
 
   db:
     image: postgres:18
@@ -208,5 +212,5 @@ volumes:
   audio_data:
   postgres_data:
   redis_data:
-  spleeter_models:
+  demucs_models:
 

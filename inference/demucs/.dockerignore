@@ -2,6 +2,7 @@
 __pycache__
 *.pyc
 .venv
+.env
 pretrained_models/
 output_stems/
 *.ipynb
@@ -10,3 +11,5 @@ data/
 tests/
 *.wav
 *.mp3
+*.flac
+*.zip

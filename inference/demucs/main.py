@@ -22,6 +22,8 @@ from starlette.concurrency import run_in_threadpool
 logger = logging.getLogger(__name__)
 
 MODEL_NAME = "htdemucs"
+MODEL_DESCRIPTOR = f"demucs:{MODEL_NAME}"
+MAX_SEGMENT_SECONDS = 7.8
 
 STEM_NAMES = (
     "vocals",
@@ -44,10 +46,29 @@ def _get_separator() -> Separator:
     global _separator
 
     if _separator is None:
+        raw_segment = os.getenv("DEMUCS_SEGMENT_SECONDS", "").strip()
+        segment = float(raw_segment) if raw_segment else None
+        if segment is not None and not 0 < segment <= MAX_SEGMENT_SECONDS:
+            raise ValueError("DEMUCS_SEGMENT_SECONDS must be between 0 and 7.8 (exclusive of 0).")
+
+        jobs = int(os.getenv("DEMUCS_JOBS", "0"))
+        if jobs < 0:
+            raise ValueError("DEMUCS_JOBS must be non-negative.")
+
+        if DEVICE not in {"cpu", "cuda"}:
+            raise ValueError("DEMUCS_DEVICE must be cpu or cuda.")
+        if DEVICE == "cuda":
+            if not torch.cuda.is_available():
+                raise RuntimeError("CUDA requested but unavailable; check the PyTorch build and GPU access.")
+            # Fail during startup if the CUDA wheel/driver cannot execute a kernel.
+            torch.zeros(1, device="cuda")
+
         logger.info(
-            "Loading Demucs model %s on %s",
+            "Loading Demucs model %s on %s (segment=%s, jobs=%s)",
             MODEL_NAME,
             DEVICE,
+            segment if segment is not None else "model default",
+            jobs,
         )
 
         _separator = Separator(
@@ -56,7 +77,8 @@ def _get_separator() -> Separator:
             shifts=1,
             overlap=0.25,
             split=True,
-            jobs=0,
+            segment=segment,
+            jobs=jobs,
         )
 
     return _separator
@@ -152,8 +174,8 @@ def _run_separation(
                 arcname=stem_file.name,
             )
 
-@app.get("/spleeter_health")
 @app.get("/demucs_health")
+@app.get("/stem_separation_health")
 def service_health():
     return {"status": "service online"}
 
@@ -227,6 +249,7 @@ async def separate_stems(request: Request):
             path=zip_path,
             media_type="application/zip",
             filename="stems.zip",
+            headers={"X-Harmonix-Stem-Model": MODEL_DESCRIPTOR},
             background=BackgroundTask(
                 _cleanup_dir,
                 work_dir,

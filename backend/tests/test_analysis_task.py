@@ -96,11 +96,12 @@ class FakeTaskSession:
 
 
 class FakeResponse:
-    def __init__(self, status_code: int, *, json_data=None, content=b"", text="") -> None:
+    def __init__(self, status_code: int, *, json_data=None, content=b"", text="", headers=None) -> None:
         self.status_code = status_code
         self._json_data = json_data
         self.content = content
         self.text = text
+        self.headers = httpx.Headers(headers or {})
 
     def json(self):
         return self._json_data
@@ -330,6 +331,7 @@ class AnalysisTaskTests(unittest.TestCase):
         self.assertEqual(self.analysis.mode, "minor")
         self.assertEqual(self.analysis.results["chords"]["status"], "success")
         self.assertEqual(self.analysis.results["stems"]["status"], "success")
+        self.assertEqual(self.analysis.results["stems"]["data"]["model"], "demucs:htdemucs")
         self.assertEqual(len(uploaded_keys), 4)
 
         stem_rows = [obj for obj in db.added if isinstance(obj, AudioFileData)]
@@ -370,7 +372,7 @@ class AnalysisTaskTests(unittest.TestCase):
         ]
         stem_result = {
             "status": "success",
-            "data": {"model": "spleeter:4stems", "stems": []},
+            "data": {"model": "demucs:htdemucs", "stems": []},
             "error": None,
         }
 
@@ -441,7 +443,7 @@ class AnalysisTaskTests(unittest.TestCase):
             if url.endswith("/predict_chords"):
                 return FakeResponse(200, json_data={"status": "success", "data": {"chords": []}})
             if url.endswith("/separate"):
-                return FakeResponse(500, text="spleeter crashed")
+                return FakeResponse(500, text="stem separator crashed")
             raise AssertionError(f"Unexpected URL: {url}")
 
         with (
@@ -485,7 +487,7 @@ class AnalysisTaskTests(unittest.TestCase):
         def fake_post(client, url: str, **kwargs):
             if url.endswith("/predict_chords"):
                 return FakeResponse(200, json_data={"status": "success", "data": {"chords": []}})
-            return FakeResponse(200, content=stems_zip)
+            return FakeResponse(200, content=stems_zip, headers={"X-Harmonix-Stem-Model": "demucs:htdemucs"})
 
         with (
             patch("app.tasks.analysis.SessionLocal", return_value=db),
@@ -513,6 +515,7 @@ class AnalysisTaskTests(unittest.TestCase):
             outcome = analyse_audio(str(self.audio.id), str(self.user_id))
 
         self.assertEqual(outcome["status"], "COMPLETED")
+        self.assertEqual(self.analysis.results["stems"]["data"]["model"], "demucs:htdemucs")
         self.assertEqual(len(db.deleted_stem_rows), 1)
         self.assertTrue(db.deleted_stem_analyses)
         delete_object.assert_called_once_with(old_stem.storage_url)

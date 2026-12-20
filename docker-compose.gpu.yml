@@ -1,0 +1,8 @@
+services:
+  stream_separation_service:
+    build:
+      args:
+        TORCH_INDEX_URL: https://download.pytorch.org/whl/cu132
+    environment:
+      DEMUCS_DEVICE: cuda
+    gpus: all

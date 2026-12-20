@@ -39,7 +39,7 @@ preview of the original track.
 | API and audio utilities | Python 3.11, FastAPI, Uvicorn, librosa, SoundFile, and FFmpeg |
 | Data | PostgreSQL, SQLAlchemy, and Alembic |
 | Background processing | Celery with Redis as its broker and result backend |
-| Inference | Separate FastAPI services for chord detection with LV-Chordia (Python 3.11) and stem separation with Spleeter (Python 3.10) |
+| Inference | Separate FastAPI services for chord detection with LV-Chordia and stem separation with Demucs `htdemucs` (Python 3.11) |
 | Local runtime | Docker Compose and Nginx, which serves the frontend and proxies `/api/` to FastAPI |
 
 ### Optional External Services (for deployment)
@@ -80,12 +80,13 @@ The Docker quickstart uses bundled runtimes for Python, Node.js, PostgreSQL,
 Redis, and FFmpeg. The first build needs an internet connection to download
 images and dependencies. LV-Chordia's pretrained weights ship with the
 [pinned Python dependency](inference/lvchordia/requirements.txt), so the build
-installs them into the image. Spleeter downloads its four-stem weights at
-startup when the cache is empty and stores them in the `spleeter_models` volume.
+installs them into the image. Demucs downloads its four-stem weights at startup
+when the cache is empty and stores them in the `demucs_models` volume.
 
-**Disk space.** The Docker images for the full stack total approximately **8.15 GB**.
-Allow extra space for Docker's build cache, downloaded model weights, and local
-audio and database volumes.
+**Disk space.** The previous Spleeter-based full stack used approximately 8.15 GB
+of images. The Demucs stack has not yet been measured; the optional CUDA image
+will require additional space. Allow for Docker's build cache, model weights,
+and local audio and database volumes.
 
 **Memory.** On a host with enough RAM, start with about **12 GiB for Docker**.
 If longer tracks hit memory limits and the host has room, try **16 GiB**.
@@ -94,10 +95,10 @@ length and concurrent jobs. See the [Docker Desktop resource settings](https://d
 or [WSL 2 memory settings](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)
 if Docker Desktop uses WSL 2.
 
-**GPU.** The default stack runs inference on CPU. LV-Chordia uses a CPU-only
-PyTorch build and Spleeter runs in the TensorFlow-based separation container.
-GPU acceleration requires compatible inference images and explicit
-[GPU access in Compose](https://docs.docker.com/compose/how-tos/gpu-support/).
+**GPU.** The default stack runs both models on CPU. A separate NVIDIA GPU
+override builds a CUDA-enabled PyTorch image for Demucs and grants GPU access.
+See [stem separation configuration](docs/stem-separation.md) for setup, memory
+tuning and Modal deployment.
 
 ### 2. Clone and start the app
 
@@ -114,7 +115,7 @@ API and worker. The Celery worker also waits for Redis and both inference
 services to become healthy.
 
 In Compose, `chord_service` runs LV-Chordia and `stream_separation_service`
-runs Spleeter.
+runs Demucs by default.
 
 Check startup from the repository root:
 
@@ -137,7 +138,7 @@ run, wait for the worker and inference services before submitting a job.
    includes the chord display, playback speed, pitch-shift preview, and original
    download.
 
-Long tracks need more memory for stem separation. If Spleeter runs out of memory,
+Long tracks need more memory for stem separation. If Demucs runs out of memory,
 the track can show `PARTIAL` when other analyzers succeed. Try a shorter clip
 for your first run.
 
@@ -162,7 +163,7 @@ docker compose up -d --build
 
 `docker compose down` stops the stack and preserves the named volumes. Adding
 `-v` deletes the local database, audio files, and other volume data, including
-the cached Spleeter weights.
+the cached Demucs weights.
 
 To customize the setup, copy [`.env.example`](.env.example) to `.env` or edit
 your existing root `.env`. For the default Nginx proxy, set
@@ -203,7 +204,7 @@ the shared Docker volume using signed links.
 | [`backend/app/api/`](backend/app/api/) | FastAPI routes for profiles, upload, library, analysis, signed media access, and pitch-shift previews. |
 | [`backend/app/core/`](backend/app/core/) | User identity, database connections, Redis/Celery configuration, and the local/R2 storage adapter. |
 | [`backend/app/processing/analysis/`](backend/app/processing/analysis/) and [`backend/app/tasks/`](backend/app/tasks/) | BPM and key analyzers, plus the Celery task that runs the analysis pipeline and stores its outputs. |
-| [`inference/`](inference/) | LV-Chordia and Spleeter model services, each with its own dependencies and Docker image. |
+| [`inference/`](inference/) | LV-Chordia and Demucs model services, each with its own dependencies and Docker image. |
 | [`backend/alembic/`](backend/alembic/) | Versioned schema migrations for both local and hosted PostgreSQL. |
 
 1. The browser sends the upload to `POST /api/v1/audio`. FastAPI validates it,
@@ -213,7 +214,7 @@ the shared Docker volume using signed links.
    checks ownership, marks the analysis `QUEUED`, and sends a Celery task through
    Redis. The browser polls for progress while the task runs.
 3. The worker downloads the original, runs librosa-based BPM and key analysis,
-   and calls LV-Chordia and Spleeter. Spleeter returns a ZIP of 24-bit FLAC
+   and calls LV-Chordia and Demucs. Demucs returns a ZIP of 24-bit FLAC
    stems. The worker stores the stems as child audio records, saves the results,
    and records `COMPLETED`, `PARTIAL`, or `FAILED`.
 4. The detail page reads the saved results and requests short-lived links for
@@ -347,7 +348,7 @@ volume.
 | --- | --- |
 | [Backend](backend/tests/) | Python `unittest` and FastAPI TestClient cover local and Supabase auth, CORS, upload, library filtering and ownership, deletion, storage and signed media access, analysis and Celery task behavior, audio metadata, and pitch-shift previews. |
 | [Frontend](frontend/src/) | Vitest, Testing Library, and jsdom cover auth and route guards, API calls, uploads, the library and detail views, media controls, and the synchronized stem mixer. |
-| [Spleeter](inference/spleeter/tests/) | Python `unittest` covers model-cache initialization and reuse, recovery from an incomplete cache, and ZIP output containing decodable 24-bit FLAC. The separator is mocked for the FLAC test. |
+| [Demucs](inference/demucs/tests/) | Python `unittest` covers model initialization, segment settings, CUDA availability, and ZIP output containing four decodable, aligned 24-bit FLAC stems. Inference is mocked. |
 
 Start each test suite in a fresh terminal at the repository root. For the
 backend, use Python 3.11. The test process needs configuration values at import
@@ -376,11 +377,10 @@ npm run build
 npm run lint
 ```
 
-For Spleeter, use the Python 3.10 service image. Mount the test directory to
-make the suite available inside the container.
+For Demucs, use the default separation service and mount the test directory:
 
 ```sh
-docker compose run --rm --no-deps --build -v "${PWD}/inference/spleeter/tests:/app/tests:ro" stream_separation_service python -m unittest discover -s tests -v
+docker compose run --rm --no-deps --build -v "${PWD}/inference/demucs/tests:/app/tests:ro" stream_separation_service python -m unittest discover -s tests -v
 ```
 
 ### GitHub Actions
@@ -401,5 +401,6 @@ locally to verify behavior changes.
 
 HarmoniX's project-wide license is currently unspecified.
 
-- Deezer Research's pretrained model powers four-stem separation. [Spleeter](https://github.com/deezer/spleeter)
+- Hybrid Transformer Demucs (`htdemucs`) powers four-stem separation. [Demucs](https://github.com/adefossez/demucs)
+- Earlier versions used Deezer Research's [Spleeter](https://github.com/deezer/spleeter) for stem separation.
 - OpenMIRLab's pretrained models power timestamped chord recognition. [LV-Chordia](https://github.com/openmirlab/lv-chordia)
