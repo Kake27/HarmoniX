@@ -3,6 +3,8 @@ __pycache__/
 .venv
 pretrained_models
 deployment
+/docs/college-auth.sql
+/docs/deployment-restrictions.md
 # Logs
 logs
 *.log

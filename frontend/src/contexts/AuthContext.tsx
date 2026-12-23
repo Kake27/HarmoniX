@@ -114,6 +114,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     <AuthContext.Provider
       value={{
         session,
+        // Existing non-college accounts can sign in, including sessions issued
+        // before policy installation. The API validates the trusted exemption.
         user: localAuth ? localUser : session?.user ?? null,
         loading,
         signOut,

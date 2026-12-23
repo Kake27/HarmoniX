@@ -15,6 +15,12 @@ vi.mock("../lib/supabase", () => ({
   },
 }));
 
+const restriction = vi.hoisted(() => ({ enabled: false }));
+vi.mock("../lib/collegeAccess", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/collegeAccess")>();
+  return { ...actual, get collegeOnly() { return restriction.enabled; } };
+});
+
 const mockedAuth = vi.mocked(supabase.auth);
 
 function LocationProbe() {
@@ -100,6 +106,7 @@ function fillSignupForm({
 describe("login and signup pages", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    restriction.enabled = false;
     mockedAuth.signInWithPassword.mockResolvedValue({ error: null } as never);
     mockedAuth.signUp.mockResolvedValue({
       data: { session: null },
@@ -120,6 +127,26 @@ describe("login and signup pages", () => {
       });
     });
     expect(await screen.findByText("Audio detail page")).toBeInTheDocument();
+  });
+
+  it("allows an existing external email to log in in college-only mode", async () => {
+    restriction.enabled = true;
+    renderLogin();
+    fillLoginForm();
+    fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+    expect(await screen.findByText("Home page")).toBeInTheDocument();
+    expect(mockedAuth.signInWithPassword).toHaveBeenCalledWith({
+      email: "listener@example.com", password: "password123",
+    });
+  });
+
+  it("blocks new external signups in college-only mode", async () => {
+    restriction.enabled = true;
+    renderSignup();
+    fillSignupForm();
+    fireEvent.click(screen.getByRole("button", { name: "Sign up" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Use your IIT (BHU) college email");
+    expect(mockedAuth.signUp).not.toHaveBeenCalled();
   });
 
   it("shows Supabase login errors and allows a later retry", async () => {

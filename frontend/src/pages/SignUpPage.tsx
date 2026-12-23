@@ -11,6 +11,7 @@ import {
   AuthSwitch,
 } from "../components/auth/AuthFormControls";
 import { PasswordInput } from "../components/auth/PasswordInput";
+import { collegeOnly, isCollegeEmail, collegeEmailError } from "../lib/collegeAccess";
 import { supabase } from "../lib/supabase";
 
 export default function SignupPage() {
@@ -28,6 +29,10 @@ export default function SignupPage() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
+    if (collegeOnly && !isCollegeEmail(email)) {
+      setError(collegeEmailError);
+      return;
+    }
     setMessage("");
 
     if (password.length < 8) {
@@ -112,7 +117,7 @@ export default function SignupPage() {
             id="email"
             type="email"
             autoComplete="email"
-            placeholder="you@example.com"
+            placeholder={collegeOnly ? "you@iitbhu.ac.in" : "you@example.com"}
             value={email}
             onChange={(event) => setEmail(event.target.value)}
             required

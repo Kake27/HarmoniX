@@ -16,6 +16,12 @@ vi.mock("../lib/supabase", () => ({
   },
 }));
 
+// The browser must not hide a valid legacy session based on its email domain.
+vi.mock("../lib/collegeAccess", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/collegeAccess")>(),
+  collegeOnly: true,
+}));
+
 const mockedAuth = vi.mocked(supabase.auth);
 const userSession = {
   access_token: "token",
@@ -78,7 +84,7 @@ describe("AuthProvider", () => {
     });
   });
 
-  it("restores a persisted session and exposes the current user", async () => {
+  it("restores a persisted non-college session even in college-only mode", async () => {
     mockedAuth.getSession.mockResolvedValue({
       data: { session: userSession },
       error: null,
