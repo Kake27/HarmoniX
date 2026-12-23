@@ -2,6 +2,7 @@
 __pycache__/
 .venv
 pretrained_models
+deployment
 # Logs
 logs
 *.log
