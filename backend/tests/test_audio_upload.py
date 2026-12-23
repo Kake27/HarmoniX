@@ -78,6 +78,24 @@ class AudioUploadApiTests(unittest.TestCase):
         upload_fileobj.assert_called_once()
         extract_metadata.assert_called_once()
 
+    @patch("app.api.audio.settings.storage_quotas_enabled", True)
+    @patch("app.api.audio.acquire_capacity")
+    @patch("app.api.audio.reserve_capacity")
+    @patch("app.api.audio.extract_audio_metadata")
+    @patch("app.api.audio.object_storage.upload_fileobj")
+    def test_quota_refuses_upload_before_r2_write(self, upload, metadata, reserve, lock):
+        from fastapi import HTTPException
+        metadata.return_value = AudioMetadata(60, 44100, 2)
+        reserve.side_effect = HTTPException(status_code=507, detail="Storage full")
+        response = self.client.post(
+            "/api/v1/audio", files={"file": ("track.wav", b"audio", "audio/wav")},
+        )
+        self.assertEqual(response.status_code, 507)
+        self.assertEqual(response.json()["detail"], "Storage full")
+        upload.assert_not_called()
+        lock.assert_called_once()
+        self.assertGreater(reserve.call_args.args[2], 60_000_000)
+
     @patch("app.api.audio.object_storage.upload_fileobj")
     def test_upload_rejects_unsupported_file_before_storage(
         self, upload_fileobj

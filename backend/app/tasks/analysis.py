@@ -13,6 +13,7 @@ from app.core.audio_metadata import extract_audio_metadata
 from app.core.celery_app import celery_app
 from app.core.config import settings
 from app.core.database import SessionLocal
+from app.core.quota import lock_capacity
 from app.core.storage import StorageError, object_storage
 from app.models.audio_analysis import AudioAnalysis
 from app.models.audio_data import AudioFileData
@@ -89,6 +90,7 @@ def _fetch_chords_from_service(temp_path: Path) -> dict[str, Any]:
 def _separate_streams_via_service(
     temp_path: Path,
     user_id: UUID,
+    reserved_bytes: int | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     separation_url = f"{settings.separate_stems_url.rstrip('/')}/separate"
     try:
@@ -144,6 +146,13 @@ def _separate_streams_via_service(
             zip_path.write_bytes(response.content)
 
             with zipfile.ZipFile(zip_path, "r") as archive:
+                if reserved_bytes is not None:
+                    stem_bytes = sum(
+                        info.file_size for info in archive.infolist()
+                        if not info.is_dir() and Path(info.filename).suffix.lower() in ALLOWED_STEM_EXTENSIONS
+                    )
+                    if stem_bytes > reserved_bytes:
+                        return ({"status": "failed", "data": None, "error": "Storage full"}, [])
                 for info in archive.infolist():
                     if info.is_dir():
                         continue
@@ -268,6 +277,8 @@ def analyse_audio(
     uploaded_stems: list[dict[str, Any]] = []
     persisted_stems = False
     try:
+        if settings.storage_quotas_enabled:
+            lock_capacity(db)
         audio = (
             db.query(AudioFileData)
             .filter(
@@ -287,6 +298,16 @@ def analyse_audio(
             .order_by(AudioAnalysis.created_at.desc(), AudioAnalysis.id.desc())
             .first()
         )
+
+        if settings.storage_quotas_enabled:
+            if not analysis or analysis.status != "QUEUED":
+                return {"status": "skipped", "audio_id": audio_id}
+            if not audio.reserved_stem_bytes:
+                analysis.status = "FAILED"
+                analysis.error_message = "Storage reservation missing. Retry analysis."
+                db.commit()
+                return {"status": "FAILED", "audio_id": audio_id}
+        reservation_args = (audio.reserved_stem_bytes,) if settings.storage_quotas_enabled else ()
 
         if not analysis:
             analysis = AudioAnalysis(audio_id=audio.id, analysis_version="1")
@@ -322,6 +343,8 @@ def analyse_audio(
                     else "FAILED"
                 )
                 analysis.error_message = None
+                if settings.storage_quotas_enabled:
+                    audio.reserved_stem_bytes = 0
                 db.commit()
                 return {
                     "status": analysis.status,
@@ -343,6 +366,8 @@ def analyse_audio(
             logger.exception("Could not retrieve stored audio for %s", audio_id)
             analysis.status = "FAILED"
             analysis.error_message = "Could not retrieve the stored audio."
+            if settings.storage_quotas_enabled:
+                audio.reserved_stem_bytes = 0
             db.commit()
             return {"status": "FAILED", "audio_id": audio_id, "error": analysis.error_message}
 
@@ -352,6 +377,7 @@ def analyse_audio(
                 stem_result, uploaded_stems = _separate_streams_via_service(
                     temp_path,
                     audio.user_id,
+                    *reservation_args,
                 )
             except Exception:
                 logger.exception("Unexpected error in stem separation for %s", audio_id)
@@ -371,6 +397,7 @@ def analyse_audio(
                     _separate_streams_via_service,
                     temp_path,
                     audio.user_id,
+                    *reservation_args,
                 )
 
                 local_error: str | None = None
@@ -410,6 +437,8 @@ def analyse_audio(
                 uploaded_stems = []
                 analysis.status = "FAILED"
                 analysis.error_message = local_error or "Analysis could not be completed."
+                if settings.storage_quotas_enabled:
+                    audio.reserved_stem_bytes = 0
                 db.commit()
                 return {
                     "status": "FAILED",
@@ -478,6 +507,8 @@ def analyse_audio(
             analysis.status = "COMPLETED"
             analysis.error_message = None
 
+        if settings.storage_quotas_enabled:
+            audio.reserved_stem_bytes = 0
         db.commit()
         persisted_stems = True
         if old_stem_storage_urls:
@@ -493,6 +524,8 @@ def analyse_audio(
                 db.rollback()
             except Exception:
                 pass
+            if settings.storage_quotas_enabled and audio:
+                audio.reserved_stem_bytes = 0
             analysis.status = "FAILED"
             analysis.error_message = "Analysis could not be completed."
             try:

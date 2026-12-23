@@ -13,6 +13,8 @@ from app.api.deps import get_db
 from app.processing.analysis.runner import run_analysis
 from app.schemas.analysis_response import AnalysisResponse, QueuedAnalysisResponse
 from app.core.auth import get_current_user
+from app.core.config import settings
+from app.core.quota import acquire_capacity, reserve_capacity, estimate_stem_bytes
 from app.core.storage import StorageError, object_storage
 from app.models.audio_data import AudioFileData
 from app.models.audio_analysis import AudioAnalysis
@@ -93,6 +95,8 @@ async def analyse_audio(
         )
 
     if audio_id is not None:
+        if settings.storage_quotas_enabled:
+            await acquire_capacity(db)
         audio = (
             db.query(AudioFileData)
             .filter(
@@ -120,6 +124,17 @@ async def analyse_audio(
             .order_by(AudioAnalysis.created_at.desc(), AudioAnalysis.id.desc())
             .first()
         )
+        if settings.storage_quotas_enabled:
+            if audio.parent_audio_id is not None:
+                raise HTTPException(status_code=400, detail="Only original tracks can be analysed.")
+            if analysis_record and analysis_record.status in ("QUEUED", "PROCESSING"):
+                raise HTTPException(status_code=409, detail="Analysis is already in progress.")
+            desired = estimate_stem_bytes(audio.duration)
+            existing = audio.reserved_stem_bytes or 0
+            if desired > existing:
+                await run_in_threadpool(reserve_capacity, db, current_user.id, desired - existing)
+            audio.reserved_stem_bytes = max(existing, desired)
+
         if analysis_record is None:
             analysis_record = AudioAnalysis(
                 audio_id=audio.id,
@@ -142,6 +157,8 @@ async def analyse_audio(
             )
         except Exception as exc:
             logger.exception("Failed to dispatch analysis task to Celery")
+            if settings.storage_quotas_enabled:
+                audio.reserved_stem_bytes = 0
             analysis_record.status = "FAILED"
             analysis_record.error_message = "Could not enqueue analysis task."
             _commit_analysis(db)

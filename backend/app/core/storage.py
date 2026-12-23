@@ -52,6 +52,21 @@ class ObjectStorage:
             config=Config(s3={"addressing_style": "path"}),
         )
 
+    def usage_bytes(self, user_id: str) -> tuple[int, int]:
+        """Count all live bucket objects, including untracked/orphan objects."""
+        total = owned = 0
+        prefix = f"{user_id}/"
+        try:
+            for page in self.client.get_paginator("list_objects_v2").paginate(Bucket=self.bucket):
+                for obj in page.get("Contents", []):
+                    size = int(obj["Size"])
+                    total += size
+                    if obj["Key"].startswith(prefix):
+                        owned += size
+        except (BotoCoreError, ClientError, KeyError, ValueError) as exc:
+            raise StorageError("Could not verify storage capacity.") from exc
+        return total, owned
+
     def make_storage_url(self, key: str) -> str:
         return f"s3://{self.bucket}/{key}"
 

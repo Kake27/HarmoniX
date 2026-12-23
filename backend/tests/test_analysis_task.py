@@ -12,7 +12,7 @@ from app.core.audio_metadata import AudioMetadata
 from app.core.storage import StorageError
 from app.models.audio_analysis import AudioAnalysis
 from app.models.audio_data import AudioFileData
-from app.tasks.analysis import analyse_audio
+from app.tasks.analysis import analyse_audio, _separate_streams_via_service
 
 
 def make_stems_zip(stems: dict[str, bytes]) -> bytes:
@@ -142,6 +142,22 @@ class AnalysisTaskTests(unittest.TestCase):
                 },
             },
         }
+
+    def test_oversize_stems_refused_before_any_object_write(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.mp3"
+            source.write_bytes(b"source")
+            archive = make_stems_zip({"vocals.flac": b"1234", "drums.flac": b"5678"})
+            with (
+                patch("app.tasks.analysis.httpx.Client") as client,
+                patch("app.tasks.analysis.object_storage.upload_fileobj") as upload,
+            ):
+                client.return_value.__enter__.return_value.post.return_value = FakeResponse(200, content=archive)
+                result, stems = _separate_streams_via_service(source, self.user_id, 7)
+                self.assertEqual(result["error"], "Storage full")
+                self.assertEqual(stems, [])
+                upload.assert_not_called()
 
     def test_storage_download_failure_marks_analysis_failed(self) -> None:
         db = FakeTaskSession(self.audio, self.analysis)

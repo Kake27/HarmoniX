@@ -22,6 +22,7 @@ class AudioFileData(Base):
     __tablename__ = "audio_files"
 
     __table_args__ = (
+        CheckConstraint("reserved_stem_bytes >= 0", name="ck_reserved_stem_bytes_nonnegative"),
         CheckConstraint(
             "file_size_bytes > 0",
             name="ck_audio_file_size_positive",
@@ -65,6 +66,10 @@ class AudioFileData(Base):
     file_size_bytes: Mapped[int] = mapped_column(
         BigInteger,
         nullable=False,
+    )
+
+    reserved_stem_bytes: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0",
     )
 
     duration: Mapped[float | None] = mapped_column(

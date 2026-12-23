@@ -53,6 +53,59 @@ def auth_response(status_code: int, payload=None):
 
 
 class CurrentUserTests(unittest.TestCase):
+    @patch("app.core.auth.settings.college_only", True)
+    @patch("app.core.auth.httpx.get")
+    def test_college_policy_requires_confirmed_exact_domain(self, get):
+        for email, confirmed, allowed in [
+            ("student@itbhu.ac.in", True, True),
+            ("student@IITBHU.AC.IN", True, True),
+            ("student@gmail.com", True, False),
+            ("student@iitbhu.ac.in.fake.com", True, False),
+            ("student@iitbhu.ac.in", False, False),
+        ]:
+            with self.subTest(email=email, confirmed=confirmed):
+                user = User(id=uuid.uuid4(), email=email)
+                get.return_value = auth_response(200, {
+                    "id": str(user.id), "email": email,
+                    "email_confirmed_at": "2026-12-23T00:00:00Z" if confirmed else None,
+                })
+                db = AuthDatabase(user)
+                if allowed:
+                    self.assertIs(get_current_user(credentials(), db), user)
+                else:
+                    with self.assertRaises(HTTPException) as caught:
+                        get_current_user(credentials(), db)
+                    self.assertEqual(caught.exception.status_code, 403)
+                    self.assertFalse(db.committed)
+
+    @patch("app.core.auth.settings.college_only", True)
+    @patch("app.core.auth.httpx.get")
+    def test_grandfathering_requires_trusted_boolean_flag_and_confirmed_email(self, get):
+        for app_metadata, user_metadata, confirmed, allowed in [
+            ({"harmonix_grandfathered": True}, {}, True, True),
+            ({"harmonix_grandfathered": True}, {}, False, False),
+            ({"harmonix_grandfathered": False}, {}, True, False),
+            ({"harmonix_grandfathered": "true"}, {}, True, False),
+            (None, {"harmonix_grandfathered": True}, True, False),
+            ({}, {}, True, False),
+        ]:
+            with self.subTest(app_metadata=app_metadata, user_metadata=user_metadata, confirmed=confirmed):
+                user = User(id=uuid.uuid4(), email="legacy@example.com")
+                get.return_value = auth_response(200, {
+                    "id": str(user.id), "email": user.email,
+                    "app_metadata": app_metadata, "user_metadata": user_metadata,
+                    "email_confirmed_at": "2026-12-23T00:00:00Z" if confirmed else None,
+                })
+                # Even an existing local profile must not bypass the policy.
+                db = AuthDatabase(user)
+                if allowed:
+                    self.assertIs(get_current_user(credentials(), db), user)
+                else:
+                    with self.assertRaises(HTTPException) as caught:
+                        get_current_user(credentials(), db)
+                    self.assertEqual(caught.exception.status_code, 403)
+                    self.assertFalse(db.committed)
+
     def test_requires_bearer_credentials(self) -> None:
         with self.assertRaises(HTTPException) as raised:
             get_current_user(None, AuthDatabase())

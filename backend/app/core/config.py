@@ -16,6 +16,11 @@ class Settings(BaseSettings):
     supabase_url: str = ""
     supabase_publishable_key: str = ""
 
+    college_only: bool = False
+    storage_quotas_enabled: bool = False
+    user_storage_limit_bytes: int = 1_500_000_000
+    total_storage_limit_bytes: int = 9_500_000_000
+
     frontend_url: str = "http://localhost:5173"
     storage_backend: Literal["auto", "r2"] = "auto"
     r2_account_id: str = ""
@@ -44,6 +49,14 @@ class Settings(BaseSettings):
         has_key = bool(self.supabase_publishable_key.strip())
         if self.auth_mode == "auto":
             self.auth_mode = "supabase" if has_url or has_key else "local"
+
+        if self.college_only and self.auth_mode != "supabase":
+            raise ValueError("College-only access requires Supabase auth.")
+        if self.storage_quotas_enabled:
+            if self.storage_backend != "r2":
+                raise ValueError("Storage quotas require STORAGE_BACKEND=r2.")
+            if not 0 < self.user_storage_limit_bytes <= self.total_storage_limit_bytes:
+                raise ValueError("Invalid storage limits.")
 
         if self.auth_mode == "supabase":
             if not (has_url and has_key):

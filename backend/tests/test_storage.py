@@ -82,6 +82,19 @@ class LocalStorageTests(unittest.TestCase):
 
 class ObjectStorageTests(unittest.TestCase):
     @patch("app.core.storage.boto3.client")
+    def test_usage_counts_all_pages_and_orphans(self, client_factory):
+        storage = ObjectStorage(make_settings())
+        paginator = client_factory.return_value.get_paginator.return_value
+        paginator.paginate.return_value = [
+            {"Contents": [{"Key": "user/audio/song.flac", "Size": 10}]},
+            {"Contents": [{"Key": "user/audio/orphan.flac", "Size": 20},
+                          {"Key": "other/audio/stem.flac", "Size": 30}]},
+            {},
+        ]
+        self.assertEqual(storage.usage_bytes("user"), (60, 30))
+
+
+    @patch("app.core.storage.boto3.client")
     def test_no_r2_credentials_selects_local_storage(self, client_factory) -> None:
         with patch.dict(os.environ, {}, clear=True):
             config = Settings(

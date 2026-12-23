@@ -31,6 +31,7 @@ from app.api.deps import get_db
 from app.core.audio_metadata import extract_audio_metadata
 from app.core.auth import get_current_user
 from app.core.config import settings
+from app.core.quota import acquire_capacity, try_lock_capacity, reserve_capacity, estimate_stem_bytes
 from app.core.storage import LocalStorage, StorageError, object_storage
 from app.models.audio_analysis import AudioAnalysis
 from app.models.audio_data import AudioFileData
@@ -671,6 +672,8 @@ def delete_audio(
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> None:
+    if settings.storage_quotas_enabled and not try_lock_capacity(db):
+        raise HTTPException(status_code=503, detail="Storage is busy. Please retry.")
     audio = (
         db.query(AudioFileData)
         .filter(
@@ -703,6 +706,12 @@ def delete_audio(
                 audio_ids.add(child.id)
                 audio_files.append(child)
                 parent_ids.append(child.id)
+
+    if settings.storage_quotas_enabled and db.query(AudioAnalysis).filter(
+        AudioAnalysis.audio_id.in_(audio_ids),
+        AudioAnalysis.status.in_(("QUEUED", "PROCESSING")),
+    ).first():
+        raise HTTPException(status_code=409, detail="Wait for analysis to finish before deleting.")
 
     for item in audio_files:
         try:
@@ -793,6 +802,15 @@ async def upload_audio(
                 detail="Uploaded file is empty.",
             )
 
+        reservation = 0
+        if settings.storage_quotas_enabled:
+            metadata = await run_in_threadpool(extract_audio_metadata, temp_path)
+            reservation = estimate_stem_bytes(metadata.duration)
+            await acquire_capacity(db)
+            await run_in_threadpool(
+                reserve_capacity, db, current_user.id, total_bytes + reservation,
+            )
+
         content_type = (
             mimetypes.guess_type(filename)[0] or "application/octet-stream"
         )
@@ -804,7 +822,8 @@ async def upload_audio(
                 content_type,
             )
 
-        metadata = await run_in_threadpool(extract_audio_metadata, temp_path)
+        if not settings.storage_quotas_enabled:
+            metadata = await run_in_threadpool(extract_audio_metadata, temp_path)
 
         audio = AudioFileData(
             id=audio_id,
@@ -817,14 +836,17 @@ async def upload_audio(
             sample_rate=metadata.sample_rate,
             channels=metadata.channels,
             status="UPLOADED",
+            reserved_stem_bytes=reservation,
         )
         db.add(audio)
         db.commit()
 
         return AudioUploadResponse.model_validate(audio)
     except HTTPException:
+        db.rollback()
         raise
     except StorageError as exc:
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Audio storage is temporarily unavailable.",

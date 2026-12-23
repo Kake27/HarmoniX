@@ -1,3 +1,4 @@
+import re
 from typing import Any
 from uuid import UUID
 
@@ -6,6 +7,7 @@ from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import get_db
 from app.core.config import settings
@@ -96,6 +98,21 @@ def get_current_user(
             detail="An email address is required",
         )
 
+    if settings.college_only:
+        # app_metadata is admin-controlled; never trust editable user_metadata
+        # or merely the existence of a local app profile for this exemption.
+        app_metadata = auth_user.get("app_metadata")
+        grandfathered = (
+            isinstance(app_metadata, dict)
+            and app_metadata.get("harmonix_grandfathered") is True
+        )
+        if not grandfathered and not re.fullmatch(
+            r"[^@\s]+@(itbhu|iitbhu)\.ac\.in", email, re.IGNORECASE
+        ):
+            raise HTTPException(status_code=403, detail="Only IIT (BHU) college emails are allowed.")
+        if not auth_user.get("email_confirmed_at"):
+            raise HTTPException(status_code=403, detail="Verify your email before continuing.")
+
     # Optional profile field. Never use client-supplied metadata
     # as proof of identity.
     metadata = auth_user.get("user_metadata")
@@ -144,6 +161,11 @@ def _sync_profile(db: Session, user_id: UUID, email: str, name: str | None) -> U
     except HTTPException:
         db.rollback()
         raise
+    except IntegrityError as exc:
+        db.rollback()
+        if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == "harmonix_profile_college_alias_unique":
+            raise HTTPException(status_code=409, detail="An account already exists with your college email alias.") from exc
+        raise HTTPException(status_code=500, detail="Could not synchronize the user profile.") from exc
     except Exception:
         db.rollback()
         # Do not expose raw SQL errors or database credentials.
