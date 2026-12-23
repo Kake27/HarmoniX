@@ -73,6 +73,16 @@ gain controls. Stem levels default to 100%; the Stem mixer panel only adjusts
 each stem's volume and mute state. The original-track inline transport controls
 play, pause, seek, loop, and master volume for the synchronized stem mix; it
 does not play the original audio directly. Original download remains available.
+
+The Stem mixer also offers **Download mix (WAV)**. It exports a stereo 16-bit
+PCM WAV using the currently selected per-stem volumes and mute states at the
+time of export, from start to end of the common stem duration. The export uses
+the decoded buffers already loaded in the browser; it does not upload, store,
+or request an additional audio file from the backend. Playback position, loop,
+master listening volume, playback speed, and the separate pitch-shift preview
+do not affect this export. To export an individual stem, mute all other stems.
+Samples exceeding the WAV amplitude range are clipped rather than automatically
+normalized. The original files and saved stems remain untouched.
 The pitch-shift endpoint processes the original stored track and its preview
 plays independently of the stems. Playback speed is applied equally to every
 stem source so they remain synchronized, and changes the mix's pitch.

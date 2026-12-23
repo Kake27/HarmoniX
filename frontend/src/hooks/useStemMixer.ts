@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, ApiError, type AudioStem } from "../services/api";
+import { createStemMixWav } from "../lib/stemMixExport";
 
 type LoadStatus = "empty" | "loading" | "ready" | "error";
 
@@ -9,6 +10,9 @@ interface UseStemMixerResult {
   error: string;
   isUnauthorized: boolean;
   playbackError: string;
+  isExporting: boolean;
+  exportError: string;
+  downloadMix: (filename: string) => Promise<void>;
   currentTime: number;
   duration: number;
   isPlaying: boolean;
@@ -56,6 +60,7 @@ export function useStemMixer(audioId: string, stems: AudioStem[]): UseStemMixerR
   const [stemVolumes, setStemVolumes] = useState<Record<string, number>>({});
   const [mutedStems, setMutedStems] = useState<Record<string, boolean>>({});
   const [retryToken, setRetryToken] = useState(0);
+  const [exportState, setExportState] = useState({ key: "", isExporting: false, error: "" });
   const loadKey = JSON.stringify([sourceIdentity, retryToken]);
   const [loadState, setLoadState] = useState<{
     key: string;
@@ -71,6 +76,7 @@ export function useStemMixer(audioId: string, stems: AudioStem[]): UseStemMixerR
   const initialStemVolumes = Object.fromEntries(stems.map((stem) => [stem.id, 100]));
   const initialStemMutes = Object.fromEntries(stems.map((stem) => [stem.id, false]));
 
+  const exportControllerRef = useRef<AbortController | null>(null);
   const contextRef = useRef<AudioContext | null>(null);
   const activeSourceIdentityRef = useRef(sourceIdentity);
   const buffersRef = useRef(new Map<string, AudioBuffer>());
@@ -268,6 +274,7 @@ export function useStemMixer(audioId: string, stems: AudioStem[]): UseStemMixerR
         setPlaybackError("");
         setStemVolumes(initialVolumes);
         setMutedStems(initialMutes);
+        setExportState({ key: loadKey, isExporting: false, error: "" });
         setLoadState({
           key: loadKey,
           status: "ready",
@@ -299,6 +306,8 @@ export function useStemMixer(audioId: string, stems: AudioStem[]): UseStemMixerR
         activeSourceIdentityRef.current = "";
       }
       controller.abort();
+      exportControllerRef.current?.abort();
+      exportControllerRef.current = null;
       stopSources();
       bufferMap.clear();
       gainMap.clear();
@@ -548,11 +557,58 @@ export function useStemMixer(audioId: string, stems: AudioStem[]): UseStemMixerR
       ? "loading"
       : "empty";
 
+  const downloadMix = useCallback(async (filename: string) => {
+    if (currentStatus !== "ready" || activeSourceIdentityRef.current !== loadKey ||
+        exportControllerRef.current || buffersRef.current.size === 0) return;
+
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    setExportState({ key: loadKey, isExporting: true, error: "" });
+    const inputs = Array.from(buffersRef.current, ([id, buffer]) => ({
+      buffer,
+      gain: mutedStemsRef.current[id] ? 0 : (stemVolumesRef.current[id] ?? 100) / 100,
+    }));
+
+    try {
+      const blob = await createStemMixWav(inputs, controller.signal);
+      if (controller.signal.aborted || activeSourceIdentityRef.current !== loadKey) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      try {
+        const baseName = filename.replace(/\.[^.]+$/, "") || "audio";
+        link.href = url;
+        link.download = `${baseName}-stem-mix.wav`;
+        document.body.appendChild(link);
+        link.click();
+      } finally {
+        link.remove();
+        // Keep the URL alive long enough for the browser to start downloading.
+        const revoke = URL.revokeObjectURL.bind(URL);
+        window.setTimeout(() => revoke(url), 30_000);
+      }
+    } catch (error: unknown) {
+      if (!controller.signal.aborted && activeSourceIdentityRef.current === loadKey) {
+        setExportState({ key: loadKey, isExporting: false, error: error instanceof Error
+          ? error.message : "Could not export the stem mix. Please try again." });
+      }
+    } finally {
+      if (exportControllerRef.current === controller) {
+        exportControllerRef.current = null;
+        if (!controller.signal.aborted && activeSourceIdentityRef.current === loadKey) {
+          setExportState((state) => ({ ...state, isExporting: false }));
+        }
+      }
+    }
+  }, [currentStatus, loadKey]);
+
   return {
     status: currentStatus,
     error: isCurrentLoad ? loadState.error : "",
     isUnauthorized: isCurrentLoad && loadState.isUnauthorized,
     playbackError: isCurrentLoad && currentStatus === "ready" ? playbackError : "",
+    isExporting: exportState.key === loadKey && exportState.isExporting,
+    exportError: exportState.key === loadKey ? exportState.error : "",
+    downloadMix,
     currentTime: isCurrentLoad ? currentTime : 0,
     duration: isCurrentLoad ? duration : 0,
     isPlaying: isCurrentLoad && isPlaying,

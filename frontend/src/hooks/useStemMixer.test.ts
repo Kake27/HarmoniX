@@ -2,6 +2,9 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useStemMixer } from "./useStemMixer";
+import { createStemMixWav } from "../lib/stemMixExport";
+
+vi.mock("../lib/stemMixExport", () => ({ createStemMixWav: vi.fn() }));
 import { api, ApiError, type AudioStem } from "../services/api";
 
 vi.mock("../services/api", () => ({
@@ -177,6 +180,76 @@ describe("useStemMixer", () => {
     expect(result.current.mutedStems).toEqual({ "vocals-id": false, "drums-id": false });
     expect(vocalsGain.gain.value).toBe(1);
     expect(drumsGain.gain.value).toBe(1);
+  });
+
+  it("exports current per-stem gains without refetching or changing playback", async () => {
+    const { result } = renderHook(() => useStemMixer("track-id", stems));
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    const createUrl = vi.fn(() => "blob:mix");
+    const revokeUrl = vi.fn();
+    vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+      createObjectURL: createUrl, revokeObjectURL: revokeUrl,
+    }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe("track-stem-mix.wav");
+      expect(this.href).toBe("blob:mix");
+    });
+    vi.mocked(createStemMixWav).mockResolvedValueOnce(new Blob(["mix"], { type: "audio/wav" }));
+    try {
+      act(() => {
+        result.current.setStemVolume("vocals-id", 35);
+        result.current.toggleStemMute("drums-id");
+        result.current.setVolume(0.2);
+        result.current.setPlaybackRate(1.5);
+      });
+      await act(async () => result.current.downloadMix("track.mp3"));
+      expect(vi.mocked(createStemMixWav)).toHaveBeenCalledWith([
+        { buffer: expect.any(Object), gain: 0.35 },
+        { buffer: expect.any(Object), gain: 0 },
+      ], expect.any(AbortSignal));
+      expect(click).toHaveBeenCalledOnce();
+      expect(mockedApi.getAudioAccessUrl).toHaveBeenCalledTimes(2);
+      expect(result.current.playbackRate).toBe(1.5);
+      expect(result.current.volume).toBe(0.2);
+      expect(result.current.isExporting).toBe(false);
+      expect(result.current.exportError).toBe("");
+    } finally {
+      click.mockRestore();
+    }
+  });
+
+  it("cancels a running mix export when the source changes", async () => {
+    const { result, rerender } = renderHook(({ id }) => useStemMixer(id, stems), {
+      initialProps: { id: "track-id" },
+    });
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    let finish!: (blob: Blob) => void;
+    vi.mocked(createStemMixWav).mockImplementationOnce(() =>
+      new Promise((resolve) => { finish = resolve; }),
+    );
+    let exporting!: Promise<void>;
+    act(() => { exporting = result.current.downloadMix("old-track.mp3"); });
+    expect(result.current.isExporting).toBe(true);
+    const signal = vi.mocked(createStemMixWav).mock.calls[0][1];
+    rerender({ id: "new-track-id" });
+    expect(signal?.aborted).toBe(true);
+    await act(async () => {
+      finish(new Blob(["old mix"]));
+      await exporting;
+    });
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    expect(result.current.isExporting).toBe(false);
+    expect(result.current.exportError).toBe("");
+  });
+
+  it("reports export failures independently of stem loading", async () => {
+    const { result } = renderHook(() => useStemMixer("track-id", stems));
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    vi.mocked(createStemMixWav).mockRejectedValueOnce(new Error("Export failed"));
+    await act(async () => result.current.downloadMix("track.mp3"));
+    expect(result.current.status).toBe("ready");
+    expect(result.current.exportError).toBe("Export failed");
+    expect(result.current.isExporting).toBe(false);
   });
 
   it("applies master volume changes and mute state to the output gain", async () => {

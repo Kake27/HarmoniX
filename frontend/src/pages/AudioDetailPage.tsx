@@ -559,6 +559,9 @@ export default function AudioDetailPage() {
                   onToggleMute={stemMixer.toggleStemMute}
                   onReset={stemMixer.resetMix}
                   onRetry={stemMixer.retry}
+                  isExporting={stemMixer.isExporting}
+                  exportError={stemMixer.exportError}
+                  onDownloadMix={() => void stemMixer.downloadMix(visibleAudio.original_filename)}
                   className="md:col-span-2 xl:col-span-1"
                 />
               </div>

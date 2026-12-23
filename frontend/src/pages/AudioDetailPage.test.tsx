@@ -94,6 +94,9 @@ function stemMixerState(overrides: Partial<ReturnType<typeof useStemMixer>> = {}
     error: "",
     isUnauthorized: false,
     playbackError: "",
+    isExporting: false,
+    exportError: "",
+    downloadMix: vi.fn(),
     currentTime: 0,
     duration: 180,
     isPlaying: false,
@@ -169,6 +172,17 @@ describe("AudioDetailPage playback rate", () => {
     });
 
     mockedApi.transposeAudio.mockResolvedValue(new Blob(["audio"], { type: "audio/wav" }));
+  });
+
+  it("downloads the current stem mix from its own section", async () => {
+    const downloadMix = vi.fn().mockResolvedValue(undefined);
+    mockedUseStemMixer.mockReturnValue(stemMixerState({ downloadMix }));
+    renderAudioDetail();
+    const mixer = await screen.findByRole("region", { name: "Stem mixer" });
+    fireEvent.click(within(mixer).getByRole("button", { name: "Download mix (WAV)" }));
+    expect(downloadMix).toHaveBeenCalledWith("track.wav");
+    expect(screen.getByRole("button", { name: "Download original" })).toBeInTheDocument();
+    expect(mockedApi.getAudioAccessUrl).not.toHaveBeenCalled();
   });
 
   it("restores the original-track inline player with stem playback controls", async () => {

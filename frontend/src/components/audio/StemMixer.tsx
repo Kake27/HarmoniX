@@ -1,9 +1,9 @@
-import { AudioWaveform, Drum, Guitar, Mic, RotateCcw, Volume2, VolumeX, type LucideIcon } from "lucide-react";
+import { AudioWaveform, Download, LoaderCircle, Drum, Guitar, Mic, RotateCcw, Volume2, VolumeX, type LucideIcon } from "lucide-react";
 
 import type { AnalysisStatus, AudioStem } from "../../services/api";
 import { RangeSlider } from "../ui/RangeSlider";
 import { PanelCard } from "./PanelCard";
-import { ALERT_ACTION, TEXT_BUTTON } from "./styles";
+import { ALERT_ACTION, SECONDARY_BUTTON, TEXT_BUTTON } from "./styles";
 
 const STEM_PRESENTATION: Record<string, { label: string; icon: LucideIcon }> = {
   vocals: { label: "Vocals", icon: Mic },
@@ -23,6 +23,9 @@ interface StemMixerProps {
   onToggleMute: (stemId: string) => void;
   onReset: () => void;
   onRetry: () => void;
+  isExporting: boolean;
+  exportError: string;
+  onDownloadMix: () => void;
   className?: string;
 }
 
@@ -37,6 +40,9 @@ export function StemMixer({
   onToggleMute,
   onReset,
   onRetry,
+  isExporting,
+  exportError,
+  onDownloadMix,
   className = "",
 }: StemMixerProps) {
   const ready = status === "ready";
@@ -129,6 +135,26 @@ export function StemMixer({
               );
             })}
           </ul>
+
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={onDownloadMix}
+              disabled={isExporting}
+              className={`${SECONDARY_BUTTON} w-full px-4 py-2.5 text-xs font-semibold`}
+            >
+              {isExporting ? (
+                <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Download className="h-4 w-4 text-muted" aria-hidden="true" />
+              )}
+              {isExporting ? "Exporting mix..." : "Download mix (WAV)"}
+            </button>
+            <p className="m-0 text-[11px] text-subtle">
+              Exports the full track with current stem levels at original speed, independent of player volume.
+            </p>
+            {exportError && <p role="alert" className="m-0 text-xs text-danger">{exportError}</p>}
+          </div>
 
           <p id="stem-mixer-note" className="m-0 mt-auto text-[11px] text-subtle">
             All stems start at 100% to compare the separated mix. Separation artifacts may prevent an exact match to the original.

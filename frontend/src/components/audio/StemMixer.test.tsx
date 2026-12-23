@@ -40,6 +40,9 @@ function renderMixer(overrides: Partial<ComponentProps<typeof StemMixer>> = {}) 
     onToggleMute: vi.fn(),
     onReset: vi.fn(),
     onRetry: vi.fn(),
+    isExporting: false,
+    exportError: "",
+    onDownloadMix: vi.fn(),
     ...overrides,
   };
   return { ...render(<StemMixer {...props} />), props };
@@ -60,6 +63,18 @@ describe("StemMixer", () => {
     expect(props.onVolumeChange).toHaveBeenCalledWith("vocals-id", 45);
     expect(props.onToggleMute).toHaveBeenCalledWith("vocals-id");
     expect(props.onVolumeChange).not.toHaveBeenCalledWith("drums-id", expect.any(Number));
+  });
+
+  it("offers the mix export only when ready and shows export feedback", () => {
+    const { props, rerender } = renderMixer();
+    fireEvent.click(screen.getByRole("button", { name: "Download mix (WAV)" }));
+    expect(props.onDownloadMix).toHaveBeenCalledOnce();
+    rerender(<StemMixer {...props} isExporting />);
+    expect(screen.getByRole("button", { name: "Exporting mix..." })).toBeDisabled();
+    rerender(<StemMixer {...props} exportError="Could not export" />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not export");
+    rerender(<StemMixer {...props} status="loading" />);
+    expect(screen.queryByRole("button", { name: "Download mix (WAV)" })).not.toBeInTheDocument();
   });
 
   it("disables reset until the stems are ready and shows loading or empty guidance", () => {

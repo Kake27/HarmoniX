@@ -14,7 +14,7 @@
 HarmoniX is a web app for analyzing music tracks.
 Upload a track to estimate its BPM, musical key, and chord timeline. Separate it
 into vocals, drums, bass, and other instruments, then mix the stems in sync and
-adjust their playback speed in the browser. You can also generate a pitch-shift
+adjust their playback speed in the browser. Export a custom stem mix as WAV, or generate a pitch-shift
 preview of the original track.
 
 ## Tech Stack
@@ -136,7 +136,8 @@ run, wait for the worker and inference services before submitting a job.
 3. Open the track in the library to follow its analysis. Once the stems are
    ready, use the mixer to play, mute, or adjust each stem. The detail page also
    includes the chord display, playback speed, pitch-shift preview, and original
-   download.
+   download. Use **Download mix (WAV)** in the Stem mixer to export the full
+   track with the selected stem volumes and mutes.
 
 Long tracks need more memory for stem separation. If Demucs runs out of memory,
 the track can show `PARTIAL` when other analyzers succeed. Try a shorter clip
